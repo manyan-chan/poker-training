@@ -19,6 +19,7 @@ import {
   applyPlayerAction,
   buildCoachSpotInputFromTable,
   decideBotAction,
+  fastForwardBots,
   getLegalActions,
 } from '../engine/game';
 import { BOT_PROFILES, computeHUD } from '../engine/ranges';
@@ -173,24 +174,33 @@ export const TableView: React.FC<TableViewProps> = ({
     }
   }, [isHeroTurn, legal.canBet, legal.canRaise, legal.minBetOrRaiseTo, legal.maxBetOrRaiseTo, liveEval]);
 
-  // Automated bot stepping with natural casino pacing
+  // Automated bot stepping (fast-paced when Hero is folded or all-in)
   useEffect(() => {
     if (tableState.handOver || tableState.activeSeatIndex === null) return;
     const activePlayer = tableState.players[tableState.activeSeatIndex];
     if (!activePlayer || activePlayer.isHero) return;
 
+    const delayMs = hero.folded ? 40 : hero.allIn ? 140 : 460;
     const timer = window.setTimeout(() => {
-      const move = decideBotAction(tableState, activePlayer.seatIndex);
-      const next = applyPlayerAction(tableState, move.action, move.amount);
-      onUpdateTable(next);
-    }, 460);
+      if (hero.folded) {
+        onUpdateTable(fastForwardBots(tableState));
+      } else {
+        const move = decideBotAction(tableState, activePlayer.seatIndex);
+        const next = applyPlayerAction(tableState, move.action, move.amount);
+        onUpdateTable(next);
+      }
+    }, delayMs);
 
     return () => window.clearTimeout(timer);
-  }, [tableState, onUpdateTable]);
+  }, [tableState, hero.folded, hero.allIn, onUpdateTable]);
 
   const handleHeroAction = (kind: GameActionKind, amount?: number) => {
     if (!isHeroTurn) return;
     const next = applyPlayerAction(tableState, kind, amount, liveEval);
+    if (kind === 'fold' && !next.handOver) {
+      onUpdateTable(fastForwardBots(next));
+      return;
+    }
     onUpdateTable(next);
   };
 

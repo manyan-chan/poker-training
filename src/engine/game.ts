@@ -1154,6 +1154,24 @@ export function decideBotAction(
 }
 
 /**
+ * Rapidly simulates all remaining bot-only actions until the hand concludes
+ * (or until Hero is unexpectedly required to act), preserving chip conservation
+ * and HUD stat tracking. Used to instantly fast-forward after Hero folds.
+ */
+export function fastForwardBots(initialState: TableState): TableState {
+  let state = initialState;
+  let guard = 0;
+  while (!state.handOver && state.activeSeatIndex !== null && guard < 200) {
+    const active = state.players[state.activeSeatIndex];
+    if (!active || active.isHero) break;
+    const move = decideBotAction(state, active.seatIndex);
+    state = applyPlayerAction(state, move.action, move.amount);
+    guard++;
+  }
+  return state;
+}
+
+/**
  * Builds a persistent HandReplayRecord once a hand concludes.
  */
 export function buildHandReplayRecord(state: TableState): HandReplayRecord | null {
