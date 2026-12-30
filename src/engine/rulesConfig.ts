@@ -14,6 +14,7 @@ export interface TableConfig {
   rakeCapBB: number;
   fourColorDeck: boolean;
   showPotOddsInline: boolean;
+  autoNextHand: boolean;
   botLineup: BotArchetype[];
   customRangeStrings: Record<string, string>;
 }
@@ -42,6 +43,7 @@ export const DEFAULT_TABLE_CONFIG: TableConfig = {
   rakeCapBB: 3,
   fourColorDeck: true,
   showPotOddsInline: true,
+  autoNextHand: true,
   botLineup: [...DEFAULT_BOT_LINEUP],
   customRangeStrings: {
     rfi_UTG: DEFAULT_RFI_STRINGS.UTG,
@@ -135,6 +137,10 @@ export function sanitizeTableConfig(raw: unknown): TableConfig {
     typeof raw.showPotOddsInline === 'boolean'
       ? raw.showPotOddsInline
       : DEFAULT_TABLE_CONFIG.showPotOddsInline;
+  const autoNextHand =
+    typeof raw.autoNextHand === 'boolean'
+      ? raw.autoNextHand
+      : DEFAULT_TABLE_CONFIG.autoNextHand;
 
   const validatedLineup: BotArchetype[] = Array.isArray(raw.botLineup)
     ? raw.botLineup.filter(
@@ -167,6 +173,7 @@ export function sanitizeTableConfig(raw: unknown): TableConfig {
     rakeCapBB,
     fourColorDeck,
     showPotOddsInline,
+    autoNextHand,
     botLineup,
     customRangeStrings,
   };

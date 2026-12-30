@@ -36,6 +36,10 @@ export interface UIStrings {
     handComplete: string;
     rakeLabel: (bb: string) => string;
     nextHand: string;
+    nextHandIn: (sec: number) => string;
+    autoNext: string;
+    autoNextTitle: string;
+    termsBtn: string;
     replay: string;
     coachLabel: string;
     followCoach: string;
@@ -204,6 +208,8 @@ export interface UIStrings {
     fourColorDesc: string;
     inlinePotOddsTitle: string;
     inlinePotOddsDesc: string;
+    autoNextTitle: string;
+    autoNextDesc: string;
     botLineupTitle: (count: number) => string;
     presetRookies: string;
     presetBalanced: string;
@@ -256,6 +262,10 @@ export const UI_STRINGS: Record<Locale, UIStrings> = {
       handComplete: '本手結束',
       rakeLabel: (bb) => `抽水 ${bb} BB`,
       nextHand: '下一手',
+      nextHandIn: (sec) => `下一手 (${sec}s)`,
+      autoNext: '自動下一手',
+      autoNextTitle: '每手結束 3 秒後自動發下一手',
+      termsBtn: '術語',
       replay: '查看覆盤',
       coachLabel: '教練建議：',
       followCoach: '跟隨建議',
@@ -427,6 +437,8 @@ export const UI_STRINGS: Record<Locale, UIStrings> = {
       fourColorDesc: '藍色方塊與綠色梅花，方便快速辨識同花聽牌',
       inlinePotOddsTitle: '底池旁顯示跟注額',
       inlinePotOddsDesc: '輪到 Hero 行動時於底池膠囊旁顯示快速跟注籌碼量',
+      autoNextTitle: '自動開始下一手',
+      autoNextDesc: '每手結束 3 秒後自動發牌進入下一手（切換至覆盤或關閉開關即可暫停）',
       botLineupTitle: (count) => `AI 對手陣容（${count} 個座位）`,
       presetRookies: '家用娛樂場菜鳥',
       presetBalanced: '均衡常規玩家',
@@ -477,6 +489,10 @@ export const UI_STRINGS: Record<Locale, UIStrings> = {
       handComplete: 'Hand Complete',
       rakeLabel: (bb) => `Rake ${bb} BB`,
       nextHand: 'Next Hand',
+      nextHandIn: (sec) => `Next Hand (${sec}s)`,
+      autoNext: 'Auto Next',
+      autoNextTitle: 'Automatically deal next hand 3s after showdown',
+      termsBtn: 'Terms',
       replay: 'Replay',
       coachLabel: 'Coach:',
       followCoach: 'Follow Coach',
@@ -653,6 +669,8 @@ export const UI_STRINGS: Record<Locale, UIStrings> = {
       fourColorDesc: 'Blue Diamonds & Green Clubs for instant flush recognition',
       inlinePotOddsTitle: 'Inline Call/Pot Readout',
       inlinePotOddsDesc: 'Show quick call amount next to pot pill on Hero\'s turn',
+      autoNextTitle: 'Auto Next Hand',
+      autoNextDesc: 'Automatically deal the next hand 3 seconds after showdown (pause via toggle or Replay)',
       botLineupTitle: (count) => `AI Opponent Lineup (${count} Seats)`,
       presetRookies: 'Home Game Rookies',
       presetBalanced: 'Balanced Regs',

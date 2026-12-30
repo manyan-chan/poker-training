@@ -1,7 +1,9 @@
 import { describe, expect, it } from 'vitest';
 import { generateProceduralDrill, getCuratedDrills } from '../../engine/drills';
+import { DEFAULT_TABLE_CONFIG, sanitizeTableConfig } from '../../engine/rulesConfig';
 import {
   DEFAULT_LOCALE,
+  GLOSSARY,
   localizeActionBadge,
   localizeActionLabel,
   localizeBlockerNote,
@@ -96,5 +98,24 @@ describe('i18n Traditional Chinese (zh-Hant) localization', () => {
     expect(localizeBlockerNote(null, 'zh-Hant')).toBe('');
     expect(localizeBlockerNote('', 'zh-Hant')).toBe('');
     expect(localizeBlockerNote(undefined, 'en')).toBe('');
+  });
+
+  it('provides matching tooltip glossary entries in zh-Hant and en', () => {
+    const zhKeys = Object.keys(GLOSSARY['zh-Hant']).sort();
+    const enKeys = Object.keys(GLOSSARY.en).sort();
+    expect(zhKeys).toEqual(enKeys);
+    for (const k of zhKeys) {
+      expect(GLOSSARY['zh-Hant'][k as keyof typeof GLOSSARY.en].term.length).toBeGreaterThan(0);
+      expect(GLOSSARY['zh-Hant'][k as keyof typeof GLOSSARY.en].body.length).toBeGreaterThan(0);
+      expect(GLOSSARY.en[k as keyof typeof GLOSSARY.en].term.length).toBeGreaterThan(0);
+      expect(GLOSSARY.en[k as keyof typeof GLOSSARY.en].body.length).toBeGreaterThan(0);
+    }
+  });
+
+  it('defaults and sanitizes autoNextHand in TableConfig', () => {
+    expect(DEFAULT_TABLE_CONFIG.autoNextHand).toBe(true);
+    expect(sanitizeTableConfig({}).autoNextHand).toBe(true);
+    expect(sanitizeTableConfig({ autoNextHand: false }).autoNextHand).toBe(false);
+    expect(sanitizeTableConfig({ autoNextHand: 'yes' }).autoNextHand).toBe(true);
   });
 });

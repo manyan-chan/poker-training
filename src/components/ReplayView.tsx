@@ -26,6 +26,7 @@ import {
 } from '../i18n';
 import { CoachPanel, GRADE_COLORS } from './CoachPanel';
 import { EmptyCardSlot, PlayingCard } from './PlayingCard';
+import { TermTooltip } from './TermTooltip';
 
 interface ReplayViewProps {
   currentHandReplay: HandReplayRecord | null;
@@ -231,7 +232,9 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-emerald-200/60">{t.totalEvLost}</div>
+              <div className="text-[11px] text-emerald-200/60">
+                <TermTooltip termKey="evLoss">{t.totalEvLost}</TermTooltip>
+              </div>
               <div className="font-mono-num text-3xl font-extrabold text-rose-300">
                 -{summary.totalEvLoss.toFixed(2)}
                 <span className="text-xs font-semibold text-rose-200/70"> BB</span>
@@ -246,7 +249,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
         {/* Grade Distribution */}
         <div className="panel-jade flex flex-col justify-between gap-2.5 rounded-2xl p-4">
           <span className="text-xs font-bold uppercase tracking-wider text-emerald-200/65">
-            {t.gradeDistribution}
+            <TermTooltip termKey="grades">{t.gradeDistribution}</TermTooltip>
           </span>
           <div className="grid grid-cols-5 gap-2">
             {GRADES.map((g) => (

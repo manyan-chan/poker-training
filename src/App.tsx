@@ -88,6 +88,7 @@ export default function App() {
         ...prev.config,
         fourColorDeck: next.fourColorDeck,
         showPotOddsInline: next.showPotOddsInline,
+        autoNextHand: next.autoNextHand,
         customRangeStrings: next.customRangeStrings,
       },
     }));
@@ -112,6 +113,10 @@ export default function App() {
     setArchivedReplays([]);
     saveArchivedReplays([]);
   }, []);
+
+  const handleToggleAutoNextHand = useCallback(() => {
+    handleUpdateConfig({ ...config, autoNextHand: !config.autoNextHand });
+  }, [config, handleUpdateConfig]);
 
   return (
     <div className="flex min-h-[100dvh] flex-col bg-[#05110d] text-stone-100">
@@ -214,6 +219,7 @@ export default function App() {
             onNextHand={handleNextHand}
             onResetTable={handleResetTable}
             onOpenReplay={() => setActiveTab('replay')}
+            onToggleAutoNextHand={handleToggleAutoNextHand}
           />
         )}
         {activeTab === 'drills' && (

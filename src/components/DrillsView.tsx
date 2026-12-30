@@ -33,6 +33,7 @@ import {
 } from '../i18n';
 import { CoachPanel, GRADE_COLORS } from './CoachPanel';
 import { EmptyCardSlot, PlayingCard } from './PlayingCard';
+import { TermTooltip } from './TermTooltip';
 import { useHybridCoach } from './useHybridCoach';
 
 interface DrillsViewProps {
@@ -235,7 +236,9 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
           <div className="flex items-center gap-1.5">
             <Award className="h-4 w-4 text-emerald-400" />
             <div>
-              <div className="text-[10px] uppercase text-emerald-200/55">{t.saRate}</div>
+              <div className="text-[10px] uppercase text-emerald-200/55">
+                <TermTooltip termKey="saRate">{t.saRate}</TermTooltip>
+              </div>
               <div className="font-mono-num text-sm font-bold text-emerald-300">
                 {accuracyPct}%
                 <span className="text-[10px] text-emerald-200/50"> ({stats.totalAttempts})</span>
@@ -323,7 +326,9 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                     </span>
                     <span className="text-emerald-200/40">·</span>
                     <span className="font-mono-num text-emerald-200/80">
-                      {t.sprLabel(activeDrill.evaluation.spr.toFixed(1))}
+                      <TermTooltip termKey="spr">
+                        {t.sprLabel(activeDrill.evaluation.spr.toFixed(1))}
+                      </TermTooltip>
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">

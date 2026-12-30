@@ -1,7 +1,8 @@
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
   Eye,
   EyeOff,
+  FastForward,
   History,
   Play,
   RotateCcw,
@@ -37,6 +38,7 @@ import {
 } from '../i18n';
 import { CoachPanel } from './CoachPanel';
 import { EmptyCardSlot, PlayingCard } from './PlayingCard';
+import { TermTooltip } from './TermTooltip';
 import { useHybridCoach } from './useHybridCoach';
 
 interface TableViewProps {
@@ -45,6 +47,7 @@ interface TableViewProps {
   onNextHand: () => void;
   onResetTable: () => void;
   onOpenReplay: () => void;
+  onToggleAutoNextHand?: () => void;
 }
 
 interface SeatCoord {
@@ -131,6 +134,7 @@ export const TableView: React.FC<TableViewProps> = ({
   onNextHand,
   onResetTable,
   onOpenReplay,
+  onToggleAutoNextHand,
 }) => {
   const { locale } = useLocale();
   const t = UI_STRINGS[locale].table;
@@ -139,12 +143,37 @@ export const TableView: React.FC<TableViewProps> = ({
   const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() =>
     typeof window !== 'undefined' ? window.innerWidth < 640 : false
   );
+  const [autoNextCountdown, setAutoNextCountdown] = useState<number | null>(null);
+  const onNextHandRef = useRef(onNextHand);
+  onNextHandRef.current = onNextHand;
 
   useEffect(() => {
     const onResize = () => setIsPortraitMobile(window.innerWidth < 640);
     window.addEventListener('resize', onResize);
     return () => window.removeEventListener('resize', onResize);
   }, []);
+
+  // Auto-deal next hand 3s after hand ends when enabled
+  useEffect(() => {
+    if (!tableState.handOver || !tableState.config.autoNextHand) {
+      setAutoNextCountdown(null);
+      return;
+    }
+    const delaySec = 3;
+    setAutoNextCountdown(delaySec);
+    let remaining = delaySec;
+    const interval = window.setInterval(() => {
+      remaining -= 1;
+      if (remaining <= 0) {
+        window.clearInterval(interval);
+        setAutoNextCountdown(null);
+        onNextHandRef.current();
+      } else {
+        setAutoNextCountdown(remaining);
+      }
+    }, 1000);
+    return () => window.clearInterval(interval);
+  }, [tableState.handOver, tableState.handNumber, tableState.config.autoNextHand]);
 
   const hero = tableState.players[0];
   const isHeroTurn =
@@ -287,7 +316,34 @@ export const TableView: React.FC<TableViewProps> = ({
           </span>
         </div>
 
-        <div className="flex items-center gap-1.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <TermTooltip
+            termKey="tableBasics"
+            showIcon
+            subtle={false}
+            className="inline-flex min-h-[38px] items-center gap-1 rounded-lg border border-emerald-300/25 bg-black/35 px-2.5 py-1.5 text-xs font-semibold text-emerald-100/85 hover:border-amber-400/50 hover:text-amber-200"
+          >
+            {t.termsBtn}
+          </TermTooltip>
+
+          {onToggleAutoNextHand && (
+            <button
+              id="toggle-auto-next"
+              type="button"
+              aria-pressed={tableState.config.autoNextHand}
+              title={t.autoNextTitle}
+              onClick={onToggleAutoNextHand}
+              className={`inline-flex min-h-[38px] items-center gap-1 rounded-lg border px-2.5 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
+                tableState.config.autoNextHand
+                  ? 'border-emerald-400/40 bg-emerald-500/15 text-emerald-200 hover:bg-emerald-500/25'
+                  : 'border-stone-700/80 bg-stone-900/70 text-stone-400 hover:border-stone-500 hover:text-white'
+              }`}
+            >
+              <FastForward className="h-3.5 w-3.5" />
+              <span className="hidden sm:inline">{t.autoNext}</span>
+            </button>
+          )}
+
           <button
             id="toggle-blind-mode"
             type="button"
@@ -567,7 +623,9 @@ export const TableView: React.FC<TableViewProps> = ({
                         className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-3.5 py-2 text-xs font-bold text-stone-950 shadow-md hover:brightness-105 active:scale-[0.98] cursor-pointer"
                       >
                         <Play className="h-3.5 w-3.5 fill-current" />
-                        {t.nextHand}
+                        {autoNextCountdown !== null
+                          ? t.nextHandIn(autoNextCountdown)
+                          : t.nextHand}
                       </button>
                       <button
                         id="review-replay-btn"
@@ -771,7 +829,9 @@ export const TableView: React.FC<TableViewProps> = ({
                     onClick={onNextHand}
                     className="min-h-[40px] shrink-0 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-stone-950 hover:bg-amber-300 cursor-pointer"
                   >
-                    {t.nextHand}
+                    {autoNextCountdown !== null
+                      ? t.nextHandIn(autoNextCountdown)
+                      : t.nextHand}
                   </button>
                 )}
               </div>

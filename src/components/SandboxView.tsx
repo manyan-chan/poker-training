@@ -39,6 +39,7 @@ import {
 } from '../i18n';
 import { CoachPanel } from './CoachPanel';
 import { EmptyCardSlot, PlayingCard } from './PlayingCard';
+import { TermTooltip } from './TermTooltip';
 import { useHybridCoach } from './useHybridCoach';
 
 interface SandboxViewProps {
@@ -742,13 +743,16 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
               <span>{t.rangeNotation(localizeRangeLabel(rangeLabel, locale))}</span>
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-xs bg-amber-400" /> {t.pairs}
+                  <span className="h-2 w-2 rounded-xs bg-amber-400" />
+                  <TermTooltip termKey="pairs">{t.pairs}</TermTooltip>
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-xs bg-emerald-400" /> {t.suited}
+                  <span className="h-2 w-2 rounded-xs bg-emerald-400" />
+                  <TermTooltip termKey="suited">{t.suited}</TermTooltip>
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-xs bg-teal-500" /> {t.offsuit}
+                  <span className="h-2 w-2 rounded-xs bg-teal-500" />
+                  <TermTooltip termKey="offsuit">{t.offsuit}</TermTooltip>
                 </span>
               </div>
             </div>

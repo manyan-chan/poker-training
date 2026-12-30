@@ -9,6 +9,7 @@ export {
   type LocaleContextValue,
 } from './LocaleContext';
 export { UI_STRINGS, type UIStrings } from './ui';
+export { GLOSSARY, type GlossaryEntry, type GlossaryKey } from './glossary';
 export {
   localizeActionBadge,
   localizeActionLabel,

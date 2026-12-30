@@ -23,6 +23,7 @@ import {
   localizeEditableRangeLabel,
   useLocale,
 } from '../i18n';
+import { TermTooltip } from './TermTooltip';
 
 interface RulesEditorViewProps {
   config: TableConfig;
@@ -292,7 +293,9 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
               />
             </div>
             <div>
-              <label className="text-[11px] text-emerald-200/70">{t.ante}</label>
+              <label className="text-[11px] text-emerald-200/70">
+                <TermTooltip termKey="ante">{t.ante}</TermTooltip>
+              </label>
               <input
                 type="number"
                 min={0}
@@ -305,7 +308,9 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
               />
             </div>
             <div>
-              <label className="text-[11px] text-emerald-200/70">{t.cashRake}</label>
+              <label className="text-[11px] text-emerald-200/70">
+                <TermTooltip termKey="rake">{t.cashRake}</TermTooltip>
+              </label>
               <input
                 type="number"
                 min={0}
@@ -363,6 +368,20 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
                 type="checkbox"
                 checked={config.showPotOddsInline}
                 onChange={(e) => patchConfig({ showPotOddsInline: e.target.checked })}
+                className="h-4 w-4 accent-amber-400"
+              />
+            </label>
+
+            <label className="flex items-center justify-between rounded-xl border border-emerald-200/10 bg-black/30 px-3 py-2 text-xs cursor-pointer">
+              <div>
+                <div className="font-semibold text-stone-100">{t.autoNextTitle}</div>
+                <div className="text-[11px] text-emerald-200/60">{t.autoNextDesc}</div>
+              </div>
+              <input
+                id="toggle-auto-next-hand"
+                type="checkbox"
+                checked={config.autoNextHand}
+                onChange={(e) => patchConfig({ autoNextHand: e.target.checked })}
                 className="h-4 w-4 accent-amber-400"
               />
             </label>
@@ -449,7 +468,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
       <div className="panel-jade flex flex-col gap-3 rounded-2xl p-4 sm:p-5">
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-            {t.rangesTitle}
+            <TermTooltip termKey="ranges" showIcon>{t.rangesTitle}</TermTooltip>
           </h3>
           <p className="mt-0.5 text-xs text-emerald-200/65">
             {t.rangesDescPrefix}
