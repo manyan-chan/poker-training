@@ -3,6 +3,7 @@ import {
   SeededRNG,
   createDeck,
   handClassFromCards,
+  parseRangeString,
 } from './cards';
 import {
   CoachEvaluation,
@@ -26,8 +27,12 @@ import {
 import {
   BOT_PROFILES,
   BotArchetype,
+  PREMIUM_CORE_HANDS,
   Position,
+  SANDBOX_RANGE_PRESETS,
   SessionHUDStats,
+  ULTRA_PREMIUM_HANDS,
+  adjustRangeForArchetype,
   createEmptyHUD,
   getFacingOpenRanges,
   getFacingThreeBetRanges,
@@ -501,6 +506,27 @@ export function buildCoachSpotInputFromTable(state: TableState): import('./coach
       (entry.action === 'bet' || entry.action === 'raise' || entry.action === 'all_in')
   ).length;
 
+  // Capture exact current-street postflop action history for HU CFR replay (facing raises & hero already bet)
+  const streetActionLine: import('./coach').StreetActionLineItem[] | undefined =
+    state.street !== 'preflop' && contenders.length === 1
+      ? state.actionLog
+          .filter(
+            (e) =>
+              e.street === state.street &&
+              (e.seatIndex === hero.seatIndex || e.seatIndex === villain!.seatIndex) &&
+              (e.action === 'check' ||
+                e.action === 'bet' ||
+                e.action === 'raise' ||
+                e.action === 'all_in' ||
+                e.action === 'call')
+          )
+          .map((e) => ({
+            kind: e.action as 'check' | 'bet' | 'raise' | 'all_in' | 'call',
+            amountTenths:
+              e.amount > 0 ? Math.round((e.amount / Math.max(0.01, state.config.bigBlind)) * 10) : undefined,
+          }))
+      : undefined;
+
   return {
     street: state.street,
     heroCards: hero.holeCards,
@@ -508,6 +534,7 @@ export function buildCoachSpotInputFromTable(state: TableState): import('./coach
     heroPosition: hero.position,
     villainPosition: villain.position,
     villainArchetype: villain.archetype === 'Hero' ? 'GTO-Balanced' : villain.archetype,
+    villainHUD: { ...villain.hud },
     pot: state.pot,
     toCall: legal.callAmount,
     heroStack: hero.stack,
@@ -518,6 +545,7 @@ export function buildCoachSpotInputFromTable(state: TableState): import('./coach
     facingBetCount,
     preflopRaiseCount: state.preflopRaiseCount,
     priorStreetAggression,
+    streetActionLine,
     isPreflopAggressor: state.preflopAggressorIndex === hero.seatIndex,
     isInPosition,
     playersInPot: contenders.length + 1,
@@ -1070,46 +1098,93 @@ export function decideBotAction(
     );
     const fOpen = getFacingOpenRanges(bot.position, state.config.customRangeStrings);
     const f3Bet = getFacingThreeBetRanges(state.config.customRangeStrings);
+    const isCorePremium = PREMIUM_CORE_HANDS.has(hc);
+    const isUltraPremium = ULTRA_PREMIUM_HANDS.has(hc);
+    const isAAorKK = hc === 'AA' || hc === 'KK';
 
     if (state.preflopRaiseCount === 0) {
-      const inRfi = rfi[hc] ?? 0;
-      const openProb = Math.min(1, inRfi * profile.rangeTightness + (profile.vpipTarget - 0.24) * 0.4);
+      const adjRfi = adjustRangeForArchetype(rfi, arch, 'open');
+      const openProb = isCorePremium ? 1.0 : adjRfi[hc] ?? 0;
       if (roll < openProb && (legal.canRaise || legal.canBet)) {
         const sizeBB = bot.position === 'SB' ? 3 : 2.5;
         return {
           action: legal.canRaise ? 'raise' : 'bet',
-          amount: roundChips(Math.min(legal.maxBetOrRaiseTo, Math.max(legal.minBetOrRaiseTo, sizeBB * bb))),
+          amount: roundChips(
+            Math.min(legal.maxBetOrRaiseTo, Math.max(legal.minBetOrRaiseTo, sizeBB * bb))
+          ),
         };
       }
-      if (arch === 'Calling Station' && roll < 0.35 && legal.canCall) {
-        return { action: 'call' };
+      if (arch === 'Calling Station' && legal.canCall) {
+        const stationPool = parseRangeString(
+          SANDBOX_RANGE_PRESETS.find((p) => p.id === 'station_wide')!.rangeString
+        );
+        if ((stationPool[hc] ?? 0) > 0 && roll < Math.min(0.85, openProb + 0.35)) {
+          return { action: 'call' };
+        }
       }
       return legal.canCheck ? { action: 'check' } : { action: 'fold' };
     }
 
     if (state.preflopRaiseCount === 1) {
-      const in3b = fOpen.threeBet[hc] ?? 0;
-      const inCall = fOpen.call[hc] ?? 0;
-      const threeBetProb = Math.min(1, in3b * (profile.threeBetFreq / 0.09));
+      const adj3b = adjustRangeForArchetype(fOpen.threeBet, arch, 'threeBet');
+      const adjCall = adjustRangeForArchetype(fOpen.call, arch, 'call');
+      const base3b = adj3b[hc] ?? 0;
+      let threeBetProb = isAAorKK
+        ? arch === 'Calling Station'
+          ? 0.55
+          : arch === 'Nit'
+          ? 0.85
+          : 0.95
+        : Math.min(1, base3b * (profile.threeBetFreq / 0.09));
+      let callProb = Math.min(
+        1,
+        (adjCall[hc] ?? 0) + (arch === 'Calling Station' ? 0.2 : 0)
+      );
+      if (isCorePremium) {
+        // Core premiums never fold facing a single open; any non-3-bet frequency becomes a trap/flat call.
+        callProb = Math.max(callProb, 1 - threeBetProb);
+      } else if (threeBetProb + callProb > 1) {
+        callProb = 1 - threeBetProb;
+      }
+
       if (roll < threeBetProb && legal.canRaise) {
-        const target = roundChips(Math.min(legal.maxBetOrRaiseTo, Math.max(legal.minBetOrRaiseTo, state.currentBet * 3.1)));
+        const target = roundChips(
+          Math.min(legal.maxBetOrRaiseTo, Math.max(legal.minBetOrRaiseTo, state.currentBet * 3.1))
+        );
         return { action: target >= legal.maxBetOrRaiseTo ? 'all_in' : 'raise', amount: target };
       }
-      const callProb = Math.min(1, (inCall + in3b) * profile.rangeTightness + (arch === 'Calling Station' ? 0.25 : 0));
-      if (roll < callProb && legal.canCall) {
+      if (roll < threeBetProb + callProb && legal.canCall) {
         return { action: 'call' };
       }
       return legal.canCheck ? { action: 'check' } : { action: 'fold' };
     }
 
     // Facing 3-bet or 4-bet+
-    const in4b = f3Bet.fourBet[hc] ?? 0;
-    const inCall3 = f3Bet.call[hc] ?? 0;
-    if (in4b > 0 && roll < in4b && legal.canRaise) {
-      const target = roundChips(Math.min(legal.maxBetOrRaiseTo, Math.max(legal.minBetOrRaiseTo, state.currentBet * 2.3)));
+    const adj4b = adjustRangeForArchetype(f3Bet.fourBet, arch, 'fourBet');
+    const adjCall3 = adjustRangeForArchetype(f3Bet.call, arch, 'call');
+    let fourBetProb = isAAorKK
+      ? arch === 'Calling Station'
+        ? 0.45
+        : 0.88
+      : adj4b[hc] ?? 0;
+    let call3Prob = adjCall3[hc] ?? 0;
+    if (arch === 'Calling Station' && call3Prob > 0) {
+      call3Prob = Math.min(1, call3Prob + 0.2);
+    }
+    if (isUltraPremium) {
+      // AA/KK/QQ/AKs never fold facing a 3-bet.
+      call3Prob = Math.max(call3Prob, 1 - fourBetProb);
+    } else if (fourBetProb + call3Prob > 1) {
+      call3Prob = 1 - fourBetProb;
+    }
+
+    if (roll < fourBetProb && legal.canRaise) {
+      const target = roundChips(
+        Math.min(legal.maxBetOrRaiseTo, Math.max(legal.minBetOrRaiseTo, state.currentBet * 2.3))
+      );
       return { action: target >= legal.maxBetOrRaiseTo * 0.85 ? 'all_in' : 'raise', amount: target };
     }
-    if ((inCall3 > 0 || in4b > 0 || (arch === 'Calling Station' && roll < 0.25)) && legal.canCall) {
+    if (roll < fourBetProb + call3Prob && legal.canCall) {
       return { action: 'call' };
     }
     return legal.canCheck ? { action: 'check' } : { action: 'fold' };

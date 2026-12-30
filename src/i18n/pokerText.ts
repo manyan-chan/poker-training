@@ -432,6 +432,7 @@ export function localizeRangeLabel(label: string, locale: Locale): string {
   let out = label;
   out = out.replace(/ ?\(Narrowed\)/g, '（已收窄）');
   out = out.replace(/ ?\(Calling Station\)/g, '（跟注站）');
+  out = out.replace(/ ?\(HUD (\d+\/\d+), (\d+)h\)/g, '（實測 $1・$2 手）');
   out = out.replace(/ ?\(GTO-Balanced\)/g, '（GTO 均衡）');
   out = out.replace(/ ?\(TAG\)/g, '（緊兇）');
   out = out.replace(/ ?\(LAG\)/g, '（鬆兇）');
@@ -676,6 +677,35 @@ export function localizeRationale(rationale: string, locale: Locale): string {
     return '超池全下會使範圍高度極化；主要適用於堅果價值牌或關鍵堅果阻擋牌。';
   }
 
+  // New CFR rationales (with optional Villain F/C/R response note)
+  const respMatch = rationale.match(
+    / Villain folds (\d+)%, calls (\d+)%(?:, raises (\d+)%)?\.$/
+  );
+  const respZh = respMatch
+    ? ` 對手棄牌 ${respMatch[1]}%、跟注 ${respMatch[2]}%${
+        respMatch[3] ? `、加注 ${respMatch[3]}%` : ''
+      }。`
+    : '';
+  const coreRat = respMatch ? rationale.slice(0, respMatch.index) : rationale;
+  if (
+    (m = coreRat.match(
+      /^Primary solver line \((\d+)% in (exploitative node-locked CFR|HU CFR)\)\.$/
+    ))
+  ) {
+    const modeZh = m[2] === 'exploitative node-locked CFR' ? '節點鎖定剝削 CFR' : '單挑 CFR';
+    return `求解器主力路線（${modeZh} 頻率 ${m[1]}%）。${respZh}`;
+  }
+  if ((m = coreRat.match(/^Mixed solver line \((\d+)% — near-indifferent EV\)\.$/))) {
+    return `求解器混合路線（頻率 ${m[1]}% — EV 接近無差異）。${respZh}`;
+  }
+  if ((m = coreRat.match(/^Low-frequency solver mix \((\d+)%\)\.$/))) {
+    return `低頻求解器混合（${m[1]}%）。${respZh}`;
+  }
+  if ((m = coreRat.match(/^0% frequency in (exploitative node-locked CFR|HU CFR) tree\.$/))) {
+    const modeZh = m[1] === 'exploitative node-locked CFR' ? '節點鎖定剝削 CFR' : '單挑 CFR';
+    return `在 ${modeZh} 樹中頻率為 0%。${respZh}`;
+  }
+
   return rationale;
 }
 
@@ -683,13 +713,22 @@ export function localizeSummary(summary: string, locale: Locale): string {
   if (locale !== 'zh-Hant') return summary;
   let m: RegExpMatchArray | null;
 
-  // CFR summary
+  // CFR summary (GTO or Exploitative Best Response)
   if (
     (m = summary.match(
-      /^Solver-Approximated CFR \(([\d.]+)% expl\): (.+) — leads at ([+-]?[\d.]+) BB EV \(([\d.]+)% equity vs assumed range at this node\)\.$/
+      /^Solver-Approximated CFR \(([\d.]+)% expl( — Nash vs range, no fold-bias node-lock| — Exploitative Best Response \(\d+ locked nodes(?:, \+[\d.]+ BB vs GTO)?\))?\): (.+) — leads at ([+-]?[\d.]+) BB EV \(([\d.]+)% equity vs (.+?)\)\.$/
     ))
   ) {
-    const mix = m[2]
+    let modeNote = '';
+    if (m[2]?.includes('Nash vs range')) {
+      modeNote = '・對此範圍求 Nash 均衡，未鎖定棄牌偏差';
+    } else if (m[2]) {
+      const lm = m[2].match(/(\d+) locked nodes(?:, \+([\d.]+) BB vs GTO)?/);
+      modeNote = lm
+        ? `・剝削最佳回應（鎖定 ${lm[1]} 節點${lm[2] ? `，+${lm[2]} BB vs GTO` : ''}）`
+        : '・剝削最佳回應';
+    }
+    const mix = m[3]
       .split(' / ')
       .map((item) => {
         const pair = item.match(/^(.+) (\d+%)$/);
@@ -697,7 +736,11 @@ export function localizeSummary(summary: string, locale: Locale): string {
         return localizeActionLabel(item, locale);
       })
       .join(' / ');
-    return `求解器近似 CFR（${m[1]}% 可剝削度）：${mix} — 領先期望值 ${m[3]} BB EV（此節點對抗假設範圍勝率 ${m[4]}%）。`;
+    const targetLabel =
+      m[6] === 'assumed range at this node'
+        ? '此節點假設範圍'
+        : localizeRangeLabel(m[6], locale);
+    return `求解器近似 CFR（${m[1]}% 可剝削度${modeNote}）：${mix} — 領先期望值 ${m[4]} BB EV（對抗 ${targetLabel} 勝率 ${m[5]}%）。`;
   }
 
   // Heuristic summary

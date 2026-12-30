@@ -393,33 +393,215 @@ export function getFacingThreeBetRanges(
   };
 }
 
+export type RangeContext =
+  | 'open'
+  | 'call'
+  | 'threeBet'
+  | 'fourBet'
+  | 'postflopBet'
+  | 'postflopCall'
+  | 'postflopRaise'
+  | 'generic';
+
+/** Core premium hands that even ultra-tight archetypes never fold preflop when unopened/facing an open. */
+export const PREMIUM_CORE_HANDS = new Set<string>([
+  'AA',
+  'KK',
+  'QQ',
+  'JJ',
+  'TT',
+  'AKs',
+  'AQs',
+  'AKo',
+]);
+
+/** Ultra-premium hands that never fold even facing a 3-bet. */
+export const ULTRA_PREMIUM_HANDS = new Set<string>(['AA', 'KK', 'QQ', 'AKs']);
+
+function clampNum(n: number, min: number, max: number): number {
+  return Math.max(min, Math.min(max, n));
+}
+
 /**
- * Scales a baseline range by a bot archetype's tightness/looseness to model realistic opponent ranges.
+ * Derives an effective opponent profile from observed session HUD statistics using
+ * Empirical Bayes shrinkage toward a GTO-Balanced prior, avoiding hidden archetype leaks.
+ */
+export function deriveProfileFromHUD(
+  hud: SessionHUDStats,
+  priorProfile: BotProfile = BOT_PROFILES['GTO-Balanced'],
+  priorHands = 12
+): { profile: BotProfile; label: string; sampleHands: number; isObserved: boolean } {
+  const n = Math.max(0, hud.handsPlayed);
+  if (n === 0) {
+    return {
+      profile: priorProfile,
+      label: priorProfile.archetype,
+      sampleHands: 0,
+      isObserved: false,
+    };
+  }
+
+  const totalW = priorHands + n;
+  const vpip = (priorHands * priorProfile.vpipTarget + hud.vpipHands) / totalW;
+  const pfr = (priorHands * priorProfile.pfrTarget + hud.pfrHands) / totalW;
+  const threeBetPriorN = 6;
+  const threeBetFreq =
+    (threeBetPriorN * priorProfile.threeBetFreq + hud.threeBetHands) /
+    (threeBetPriorN + Math.max(0, hud.threeBetOpps));
+
+  const postflopActions = hud.postflopBetsRaises + hud.postflopCalls;
+  const priorPostN = 8;
+  const priorAggRatio =
+    priorProfile.aggressionFactor / (1 + priorProfile.aggressionFactor);
+  const aggRatio =
+    (priorPostN * priorAggRatio + hud.postflopBetsRaises) /
+    (priorPostN + postflopActions);
+  const aggressionFactor = clampNum(
+    aggRatio / Math.max(0.08, 1 - aggRatio),
+    0.5,
+    6.0
+  );
+
+  const gto = BOT_PROFILES['GTO-Balanced'];
+  const vpipDelta = vpip - gto.vpipTarget;
+  const pfrVpipRatio = pfr / Math.max(0.05, vpip);
+  const isLoosePassive = vpip > 0.3 && pfrVpipRatio < 0.55;
+
+  // Loose players fold less; loose-passive players fold even less. Tight players fold more.
+  const foldToBetBias = clampNum(
+    -vpipDelta * 0.95 - (isLoosePassive ? 0.06 * clampNum((vpip - 0.3) / 0.14, 0, 1) : 0),
+    -0.24,
+    0.18
+  );
+
+  const rangeTightness = clampNum(vpip / Math.max(0.05, gto.vpipTarget), 0.58, 1.65);
+  const bluffFreq = clampNum(
+    gto.bluffFreq + (aggressionFactor - gto.aggressionFactor) * 0.055,
+    0.08,
+    0.45
+  );
+  const cbetFreq = clampNum(
+    gto.cbetFreq + (aggressionFactor - gto.aggressionFactor) * 0.06,
+    0.35,
+    0.85
+  );
+
+  let inferredArchetype: BotArchetype = 'GTO-Balanced';
+  if (n >= 4) {
+    if (vpip < 0.175) inferredArchetype = 'Nit';
+    else if (vpip > 0.34 && pfrVpipRatio < 0.48) inferredArchetype = 'Calling Station';
+    else if (vpip > 0.3) inferredArchetype = 'LAG';
+    else if (vpip < 0.23 && pfrVpipRatio >= 0.6) inferredArchetype = 'TAG';
+  }
+
+  const obsVpipPct = Math.round((hud.vpipHands / n) * 100);
+  const obsPfrPct = Math.round((hud.pfrHands / n) * 100);
+
+  return {
+    profile: {
+      archetype: inferredArchetype,
+      tagline: `Observed HUD (${n}h)`,
+      description: `Blended estimate from ${n} observed hands (raw ${obsVpipPct}/${obsPfrPct}).`,
+      vpipTarget: Number(vpip.toFixed(3)),
+      pfrTarget: Number(pfr.toFixed(3)),
+      threeBetFreq: Number(threeBetFreq.toFixed(3)),
+      cbetFreq: Number(cbetFreq.toFixed(3)),
+      aggressionFactor: Number(aggressionFactor.toFixed(2)),
+      bluffFreq: Number(bluffFreq.toFixed(3)),
+      foldToBetBias: Number(foldToBetBias.toFixed(3)),
+      rangeTightness: Number(rangeTightness.toFixed(3)),
+    },
+    label: `HUD ${obsVpipPct}/${obsPfrPct}, ${n}h`,
+    sampleHands: n,
+    isObserved: true,
+  };
+}
+
+/**
+ * Scales a baseline range by a bot archetype's (or HUD-derived profile's) tightness/looseness
+ * while respecting the action context (e.g. Calling Stations widen calls, not 3-bets/4-bets).
  */
 export function adjustRangeForArchetype(
   baseRange: RangeMatrix,
-  archetype: BotArchetype
+  archetypeOrProfile: BotArchetype | BotProfile,
+  context: RangeContext = 'generic'
 ): RangeMatrix {
-  const profile = BOT_PROFILES[archetype];
-  if (archetype === 'GTO-Balanced') return { ...baseRange };
+  const profile =
+    typeof archetypeOrProfile === 'string'
+      ? BOT_PROFILES[archetypeOrProfile]
+      : archetypeOrProfile;
+
+  const isNeutral =
+    Math.abs(profile.rangeTightness - 1) < 0.01 &&
+    Math.abs(profile.bluffFreq - BOT_PROFILES['GTO-Balanced'].bluffFreq) < 0.01;
+  if (isNeutral || (typeof archetypeOrProfile === 'string' && archetypeOrProfile === 'GTO-Balanced')) {
+    return { ...baseRange };
+  }
 
   const adjusted: RangeMatrix = {};
-  const widePool = parseRangeString(SANDBOX_RANGE_PRESETS.find((p) => p.id === 'station_wide')!.rangeString);
-  const tightPool = parseRangeString(SANDBOX_RANGE_PRESETS.find((p) => p.id === 'premium_top10')!.rangeString);
+  const widePool = parseRangeString(
+    SANDBOX_RANGE_PRESETS.find((p) => p.id === 'station_wide')!.rangeString
+  );
+  const tightPool = parseRangeString(
+    SANDBOX_RANGE_PRESETS.find((p) => p.id === 'premium_top10')!.rangeString
+  );
+  const coPool = parseRangeString(DEFAULT_RFI_STRINGS.CO);
+
+  const isAggressiveContext =
+    context === 'threeBet' ||
+    context === 'fourBet' ||
+    context === 'postflopBet' ||
+    context === 'postflopRaise';
+
+  // Loose-passive profiles (high VPIP, low PFR/VPIP or low AF) never widen raising/4-betting ranges.
+  const isPassive =
+    profile.archetype === 'Calling Station' ||
+    profile.aggressionFactor < 1.35 ||
+    (profile.vpipTarget > 0.3 && profile.pfrTarget / Math.max(0.05, profile.vpipTarget) < 0.48);
 
   for (const h of ALL_169_HANDS) {
     const baseW = baseRange[h] ?? 0;
+    const isPrem = (tightPool[h] ?? 0) > 0 || PREMIUM_CORE_HANDS.has(h);
+
     if (profile.rangeTightness < 1) {
-      // Tighten: keep premiums at full weight, discount fringe hands
-      const isPrem = (tightPool[h] ?? 0) > 0;
-      const w = isPrem ? baseW : baseW * Math.max(0.15, profile.rangeTightness - 0.25);
-      if (w >= 0.15) adjusted[h] = Math.min(1, Number(w.toFixed(2)));
+      // Smooth tightening: keep premiums untouched; scale non-premiums cleanly without a sudden cliff.
+      if (baseW <= 0) continue;
+      if (isPrem) {
+        adjusted[h] = baseW;
+        continue;
+      }
+      const inCo = (coPool[h] ?? 0) > 0;
+      const baseScale = clampNum(profile.rangeTightness, 0.15, 1.0);
+      // Very weak hands outside CO get slightly stronger trimming when profile is very tight
+      const fringeFactor = !inCo && profile.rangeTightness < 0.78 ? 0.65 : 1.0;
+      const w = baseW * baseScale * fringeFactor;
+      if (w >= 0.12) adjusted[h] = Math.min(1, Number(w.toFixed(2)));
+    } else if (isAggressiveContext && isPassive) {
+      // Loose-passive players have tighter, value-heavy aggressive ranges (no trash 3-bets/4-bets).
+      if (baseW <= 0) continue;
+      if (isPrem) {
+        adjusted[h] = baseW;
+        continue;
+      }
+      const passiveDisc =
+        context === 'threeBet' || context === 'fourBet' ? 0.42 : 0.65;
+      const w = baseW * passiveDisc;
+      if (w >= 0.12) adjusted[h] = Math.min(1, Number(w.toFixed(2)));
     } else {
-      // Loosen: keep base hands and add weight from wide pool
-      const extra = (widePool[h] ?? 0) * (profile.rangeTightness - 1) * 0.7;
+      // Loosen appropriately for context (aggressive contexts widen far less, especially 4-bet).
+      const widenScale =
+        context === 'fourBet'
+          ? 0.12
+          : context === 'threeBet' || context === 'postflopRaise'
+          ? 0.3
+          : context === 'postflopBet'
+          ? 0.35
+          : 0.7;
+      const extra = (widePool[h] ?? 0) * (profile.rangeTightness - 1) * widenScale;
       const w = Math.min(1, baseW + extra);
-      if (w >= 0.15) adjusted[h] = Number(w.toFixed(2));
+      if (w >= 0.12) adjusted[h] = Number(w.toFixed(2));
     }
   }
   return adjusted;
 }
+

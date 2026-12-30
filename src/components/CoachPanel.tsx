@@ -13,6 +13,7 @@ import {
   CoachActionOption,
   CoachEvaluation,
   DecisionGrade,
+  SolveMode,
   TacticalStance,
 } from '../engine/coach';
 import { formatCardPretty } from '../engine/cards';
@@ -45,7 +46,11 @@ interface CoachPanelProps {
   cfrError?: string | null;
   canRunTurnCfr?: boolean;
   onRunTurnCfr?: () => void;
+  canRunFlopCfr?: boolean;
+  onRunFlopCfr?: () => void;
   onCancelCfr?: () => void;
+  solveMode?: SolveMode;
+  onChangeSolveMode?: (mode: SolveMode) => void;
 }
 
 const STANCE_STYLES: Record<TacticalStance, { bg: string; icon: React.ReactNode }> = {
@@ -88,7 +93,11 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   cfrError = null,
   canRunTurnCfr = false,
   onRunTurnCfr,
+  canRunFlopCfr = false,
+  onRunFlopCfr,
   onCancelCfr,
+  solveMode,
+  onChangeSolveMode,
 }) => {
   const { locale } = useLocale();
   const t = UI_STRINGS[locale].coach;
@@ -141,12 +150,12 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
         </div>
       </div>
 
-      {/* Engine Provenance Banner (Solver-Approximated CFR vs Heuristic EV + Cancellable Turn Trigger) */}
+      {/* Engine Provenance Banner (Solver-Approximated CFR vs Heuristic EV + GTO/Exploit Toggle) */}
       <div
         aria-live="polite"
         className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300/15 bg-black/30 px-2.5 py-1.5 text-[11px]"
       >
-        <div className="flex items-center gap-1.5 min-w-0">
+        <div className="flex flex-wrap items-center gap-1.5 min-w-0">
           {cfrLoading ? (
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400 shrink-0" />
@@ -158,7 +167,11 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             <>
               <Cpu className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
               <TermTooltip termKey="cfr" className="font-bold text-emerald-300">
-                {t.cfrBadge}
+                {evaluation.solveMode === 'exploit' && (evaluation.lockedNodeCount ?? 0) > 0
+                  ? locale === 'zh-Hant'
+                    ? 'CFR 剝削求解'
+                    : 'CFR Exploit'
+                  : t.cfrBadge}
               </TermTooltip>
               <span className="font-mono-num text-[10px] text-emerald-200/70">
                 {t.cfrExpl(
@@ -166,6 +179,16 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                   evaluation.solveTimeMs
                 )}
               </span>
+              {evaluation.heroEqr !== undefined && evaluation.heroEqr > 0 && (
+                <span className="font-mono-num rounded bg-sky-500/15 px-1.5 py-0.5 text-[10px] font-semibold text-sky-200 border border-sky-400/25">
+                  EQR {Math.round(evaluation.heroEqr * 100)}%
+                </span>
+              )}
+              {evaluation.solveMode === 'exploit' && (evaluation.exploitGainBB ?? 0) > 0.02 && (
+                <span className="font-mono-num rounded bg-amber-500/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-200 border border-amber-400/35">
+                  +{evaluation.exploitGainBB!.toFixed(2)} BB vs GTO
+                </span>
+              )}
             </>
           ) : (
             <>
@@ -173,7 +196,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               <TermTooltip termKey="heuristic" className="font-medium text-emerald-100/80 truncate">
                 {cfrError
                   ? localizeCfrReason(cfrError, locale)
-                  : cfrIneligibleReason && !cfrIneligibleReason.startsWith('Preflop/Flop')
+                  : cfrIneligibleReason && !cfrIneligibleReason.startsWith('Preflop')
                   ? t.heuristicPrefix(localizeCfrReason(cfrIneligibleReason, locale))
                   : t.heuristicEngine}
               </TermTooltip>
@@ -181,27 +204,72 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
           )}
         </div>
 
-        {cfrLoading && onCancelCfr && (
-          <button
-            type="button"
-            onClick={onCancelCfr}
-            className="inline-flex items-center gap-1 rounded-lg border border-rose-400/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
-          >
-            {t.cancel}
-          </button>
-        )}
+        <div className="flex items-center gap-1.5 shrink-0">
+          {solveMode && onChangeSolveMode && (
+            <div
+              className="inline-flex rounded-lg border border-emerald-300/20 bg-black/45 p-0.5 text-[10px] font-bold"
+              role="group"
+              aria-label={locale === 'zh-Hant' ? '求解模式' : 'Solve Mode'}
+            >
+              <button
+                type="button"
+                onClick={() => onChangeSolveMode('gto')}
+                className={`rounded-md px-1.5 py-0.5 transition-colors cursor-pointer ${
+                  solveMode === 'gto'
+                    ? 'bg-emerald-500/30 text-emerald-200'
+                    : 'text-emerald-200/55 hover:text-emerald-100'
+                }`}
+              >
+                GTO
+              </button>
+              <button
+                type="button"
+                onClick={() => onChangeSolveMode('exploit')}
+                className={`rounded-md px-1.5 py-0.5 transition-colors cursor-pointer ${
+                  solveMode === 'exploit'
+                    ? 'bg-amber-500/30 text-amber-200'
+                    : 'text-emerald-200/55 hover:text-emerald-100'
+                }`}
+              >
+                {locale === 'zh-Hant' ? '剝削' : 'Exploit'}
+              </button>
+            </div>
+          )}
 
-        {canRunTurnCfr && !isCfr && !cfrLoading && onRunTurnCfr && (
-          <button
-            id="run-turn-cfr-btn"
-            type="button"
-            onClick={onRunTurnCfr}
-            className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
-          >
-            <Cpu className="h-3 w-3" />
-            {t.runTurnCfr}
-          </button>
-        )}
+          {cfrLoading && onCancelCfr && (
+            <button
+              type="button"
+              onClick={onCancelCfr}
+              className="inline-flex items-center gap-1 rounded-lg border border-rose-400/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+            >
+              {t.cancel}
+            </button>
+          )}
+
+          {canRunTurnCfr && !isCfr && !cfrLoading && onRunTurnCfr && (
+            <button
+              id="run-turn-cfr-btn"
+              type="button"
+              onClick={onRunTurnCfr}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+            >
+              <Cpu className="h-3 w-3" />
+              {t.runTurnCfr}
+            </button>
+          )}
+
+          {canRunFlopCfr && !isCfr && !cfrLoading && onRunFlopCfr && (
+            <button
+              id="run-flop-cfr-btn"
+              type="button"
+              onClick={onRunFlopCfr}
+              className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
+            >
+              <Cpu className="h-3 w-3" />
+              {locale === 'zh-Hant' ? '求解翻牌 CFR' : 'Run Flop CFR'}
+            </button>
+          )}
+        </div>
       </div>
 
       {/* Core Quantitative Metrics Strip */}
@@ -340,6 +408,12 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                       {opt.gtoFreqPct.toFixed(0)}%
                     </span>
                   )}
+                  {opt.gtoBaselineFreqPct !== undefined &&
+                    Math.abs((opt.gtoFreqPct ?? 0) - opt.gtoBaselineFreqPct) >= 5 && (
+                      <span className="font-mono-num rounded bg-stone-800/80 px-1 py-0.5 text-[9px] text-stone-300 shrink-0">
+                        GTO {opt.gtoBaselineFreqPct.toFixed(0)}%
+                      </span>
+                    )}
                   {isChosen && (
                     <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
                       {t.youBadge}
@@ -381,10 +455,23 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               {!compact && (
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11px] text-emerald-100/65">
                   <span className="leading-snug">{localizeRationale(opt.rationale, locale)}</span>
-                  {(opt.foldEquityPct > 0 || opt.equityWhenCalledPct > 0) && (
+                  {(opt.villainFoldPct !== undefined ||
+                    opt.foldEquityPct > 0 ||
+                    opt.equityWhenCalledPct > 0) && (
                     <span className="font-mono-num text-[10px] text-emerald-200/55 shrink-0">
-                      {opt.foldEquityPct > 0 ? `${t.foldEqShort(opt.foldEquityPct)} · ` : ''}
-                      {opt.equityWhenCalledPct > 0 ? t.eqCalledShort(opt.equityWhenCalledPct) : ''}
+                      {opt.villainFoldPct !== undefined
+                        ? `F ${Math.round(opt.villainFoldPct)}% · C ${Math.round(
+                            opt.villainCallPct ?? 0
+                          )}%${
+                            (opt.villainRaisePct ?? 0) >= 1
+                              ? ` · R ${Math.round(opt.villainRaisePct ?? 0)}%`
+                              : ''
+                          }`
+                        : `${opt.foldEquityPct > 0 ? `${t.foldEqShort(opt.foldEquityPct)} · ` : ''}${
+                            opt.equityWhenCalledPct > 0
+                              ? t.eqCalledShort(opt.equityWhenCalledPct)
+                              : ''
+                          }`}
                     </span>
                   )}
                 </div>

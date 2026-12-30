@@ -91,7 +91,9 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
     cfrIneligibleReason,
     cfrError,
     canRunTurnCfr,
+    canRunFlopCfr,
     runTurnCfr,
+    runFlopCfr,
     cancelCfr,
   } = useHybridCoach(activeDrill.spot, activeDrill.evaluation, Boolean(answerResult));
 
@@ -505,6 +507,8 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
               cfrError={cfrError}
               canRunTurnCfr={canRunTurnCfr}
               onRunTurnCfr={runTurnCfr}
+              canRunFlopCfr={canRunFlopCfr}
+              onRunFlopCfr={runFlopCfr}
               onCancelCfr={cancelCfr}
             />
           ) : (

@@ -24,10 +24,14 @@ import {
 import {
   BOT_PROFILES,
   BotArchetype,
+  BotProfile,
   Position,
+  RangeContext,
   RangeMatrix,
   SANDBOX_RANGE_PRESETS,
+  SessionHUDStats,
   adjustRangeForArchetype,
+  deriveProfileFromHUD,
   getFacingOpenRanges,
   getFacingThreeBetRanges,
   getRFIRange,
@@ -65,6 +69,35 @@ export const SKILL_CATEGORY_LABELS: Record<SkillCategory, string> = {
   defense: 'Pot Odds, MDF & Bluff-Catching',
 };
 
+export type SolveMode = 'gto' | 'exploit';
+
+export interface StreetActionLineItem {
+  kind: 'check' | 'bet' | 'raise' | 'all_in' | 'call';
+  /** Incremental bet size (for 'bet') or total street bet (for 'raise'/'all_in'), in 0.1 BB units */
+  amountTenths?: number;
+}
+
+export interface ExploitOverride {
+  /** Optional explicit target fold % (0..100) for Villain facing Hero bets/raises */
+  lockFoldPct?: number;
+  /** Optional multiplier on Villain's bluff/semi-bluff betting frequency */
+  bluffFreqScale?: number;
+  /** Optional multiplier on Villain's overall opening bet frequency */
+  aggressionScale?: number;
+}
+
+export interface RangeClassStrategy {
+  handClass: string;
+  combos: number;
+  evBb: number;
+  foldPct: number;
+  checkPct: number;
+  callPct: number;
+  betPct: number;
+  raisePct: number;
+  allInPct: number;
+}
+
 export interface CoachSpotInput {
   street: Street;
   heroCards: readonly [Card, Card];
@@ -72,8 +105,15 @@ export interface CoachSpotInput {
   heroPosition: Position;
   villainPosition?: Position;
   villainArchetype?: BotArchetype;
+  /** Observed session HUD stats for live play; prevents coaching from peeking at hidden bot archetype labels */
+  villainHUD?: SessionHUDStats;
   villainRange?: RangeMatrix;
   villainRangeLabel?: string;
+  /** When true, also scales an explicit custom villainRange by the resolved archetype/HUD tightness */
+  applyArchetypeToCustomRange?: boolean;
+  /** 'gto' = pure baseline Nash equilibrium; 'exploit' = node-locked / profile-adjusted counter-strategy */
+  solveMode?: SolveMode;
+  exploitOverride?: ExploitOverride;
   pot: number;
   toCall: number;
   heroStack: number;
@@ -87,6 +127,8 @@ export interface CoachSpotInput {
   preflopRaiseCount?: number;
   /** Number of postflop bets/raises made by Villain on prior streets */
   priorStreetAggression?: number;
+  /** Exact current-street postflop action history for HU CFR game-tree replay */
+  streetActionLine?: StreetActionLineItem[];
   isPreflopAggressor?: boolean;
   isInPosition?: boolean;
   playersInPot?: number;
@@ -109,8 +151,14 @@ export interface CoachActionOption {
   evBB: number;
   evLossBB: number;
   isOptimal: boolean;
-  /** Exact Nash mixed strategy frequency (0..100%) when solved by postflop-solver CFR-WASM */
+  /** Exact mixed strategy frequency (0..100%) when solved by postflop-solver CFR-WASM */
   gtoFreqPct?: number;
+  /** Baseline GTO frequency (0..100%) shown alongside when running in Exploit mode */
+  gtoBaselineFreqPct?: number;
+  /** Exact card-removal-aware Villain response frequencies from CFR-WASM */
+  villainFoldPct?: number;
+  villainCallPct?: number;
+  villainRaisePct?: number;
   foldEquityPct: number;
   equityWhenCalledPct: number;
   rationale: string;
@@ -118,8 +166,15 @@ export interface CoachActionOption {
 
 export interface CoachEvaluation {
   engineSource: 'heuristic-ts' | 'cfr-wasm';
+  solveMode?: SolveMode;
   exploitabilityPct?: number;
   solveTimeMs?: number;
+  heroEqr?: number;
+  lockedNodeCount?: number;
+  baselineGtoEvBB?: number;
+  exploitGainBB?: number;
+  gtoBestKind?: string;
+  rangeStrategy?: RangeClassStrategy[];
   stance: TacticalStance;
   skillCategory: SkillCategory;
   equityPct: number;
@@ -158,8 +213,41 @@ function clamp(n: number, min: number, max: number): number {
 }
 
 /**
- * Narrows an inferred postflop villain range based on street progression and betting
- * aggression so equity vs a multi-street betting/raising range isn't overstated.
+ * Resolves the effective villain profile from observed HUD stats when available
+ * (avoiding hidden-label leaks in live play), or from the explicit archetype preset.
+ */
+export function resolveVillainProfile(spot: CoachSpotInput): {
+  profile: BotProfile;
+  sourceLabel: string;
+  isObserved: boolean;
+} {
+  if (spot.solveMode === 'gto' && !spot.exploitOverride?.lockFoldPct) {
+    return {
+      profile: BOT_PROFILES['GTO-Balanced'],
+      sourceLabel: 'GTO-Balanced',
+      isObserved: false,
+    };
+  }
+  if (spot.villainHUD) {
+    const derived = deriveProfileFromHUD(spot.villainHUD);
+    return {
+      profile: derived.profile,
+      sourceLabel: derived.isObserved ? derived.label : 'GTO-Balanced',
+      isObserved: derived.isObserved,
+    };
+  }
+  const arch = spot.villainArchetype ?? 'GTO-Balanced';
+  return {
+    profile: BOT_PROFILES[arch],
+    sourceLabel: arch,
+    isObserved: false,
+  };
+}
+
+/**
+ * Narrows an inferred postflop villain range based on street progression, betting
+ * aggression, and villain bluff frequency so equity vs a multi-street range isn't overstated.
+ * Evaluates every unblocked combo in each hand class to avoid suit-ordering bias.
  */
 function narrowRangeForPostflopAction(
   baseRange: RangeMatrix,
@@ -167,7 +255,8 @@ function narrowRangeForPostflopAction(
   heroCards: readonly [Card, Card],
   street: Street,
   aggressionCount: number,
-  facingRaise: boolean
+  facingRaise: boolean,
+  profile: BotProfile
 ): RangeMatrix {
   if (board.length < 3 || aggressionCount <= 0) return baseRange;
 
@@ -178,6 +267,8 @@ function narrowRangeForPostflopAction(
 
   // Higher intensity = tighter continuation/betting distribution
   const intensity = Math.min(3, aggressionCount + (facingRaise ? 1 : 0));
+  // Scale polarized bluff tail by opponent bluff tendency (Nit ~0.36x, GTO 1.0x, LAG ~1.36x)
+  const bluffScale = clamp(profile.bluffFreq / 0.28, 0.3, 1.5);
 
   const narrowed: RangeMatrix = {};
   let keptClasses = 0;
@@ -189,43 +280,49 @@ function narrowRangeForPostflopAction(
     const combos = expandHandClassToCombos(hc, deadIds);
     if (combos.length === 0) continue;
 
-    // Sample representative combo (preferring one matching a board suit if suited)
-    const sample = combos[0];
-    const handEv = evaluateHand([sample[0], sample[1], ...board]);
-    const draws = !isRiver ? analyzeDraws(sample, board) : null;
+    let multSum = 0;
+    for (const combo of combos) {
+      const handEv = evaluateHand([combo[0], combo[1], ...board]);
+      const draws = !isRiver ? analyzeDraws(combo, board) : null;
 
-    let mult = 1.0;
-    if (handEv.category >= HandCategory.TWO_PAIR) {
-      // Strong value always continues / barrels / raises
-      mult = 1.0;
-    } else if (handEv.category === HandCategory.ONE_PAIR) {
-      const pairRank = handEv.kickers[0];
-      if (pairRank >= topBoardRank) {
-        // Overpair or Top Pair
-        mult = facingRaise ? 0.85 : 1.0;
+      let mult = 1.0;
+      if (handEv.category >= HandCategory.TWO_PAIR) {
+        // Strong value always continues / barrels / raises
+        mult = 1.0;
+      } else if (handEv.category === HandCategory.ONE_PAIR) {
+        const pairRank = handEv.kickers[0];
+        if (pairRank >= topBoardRank) {
+          // Overpair or Top Pair
+          mult = facingRaise ? 0.85 : 1.0;
+        } else {
+          // Middle/bottom pair thins out on heavy multi-street aggression
+          mult = intensity >= 3 ? 0.25 : intensity === 2 ? 0.45 : 0.7;
+        }
+      } else if (draws && (draws.hasFlushDraw || draws.hasOESD)) {
+        // Strong draws continue/semi-bluff aggressively on flop/turn
+        const drawBase = isTurn ? 0.8 : 0.9;
+        mult = clamp(drawBase * (0.65 + 0.35 * bluffScale), 0.35, 1.0);
+      } else if (draws && draws.hasGutshot) {
+        const gsBase = intensity >= 2 ? 0.4 : 0.65;
+        mult = clamp(gsBase * (0.55 + 0.45 * bluffScale), 0.15, 0.95);
       } else {
-        // Middle/bottom pair thins out on heavy multi-street aggression
-        mult = intensity >= 3 ? 0.25 : intensity === 2 ? 0.45 : 0.7;
-      }
-    } else if (draws && (draws.hasFlushDraw || draws.hasOESD)) {
-      // Strong draws continue/semi-bluff aggressively on flop/turn
-      mult = isTurn ? 0.8 : 0.9;
-    } else if (draws && draws.hasGutshot) {
-      mult = intensity >= 2 ? 0.4 : 0.65;
-    } else {
-      // Pure air: keep a realistic polarized bluff tail, stronger discount on river/raises
-      mult = isRiver
-        ? facingRaise
-          ? 0.16
+        // Pure air: polarized bluff tail scaled by opponent bluff frequency
+        const airBase = isRiver
+          ? facingRaise
+            ? 0.16
+            : intensity >= 2
+            ? 0.22
+            : 0.3
           : intensity >= 2
-          ? 0.22
-          : 0.3
-        : intensity >= 2
-        ? 0.3
-        : 0.45;
+          ? 0.3
+          : 0.45;
+        mult = clamp(airBase * bluffScale, 0.05, 0.75);
+      }
+      multSum += mult;
     }
 
-    const nextW = Number((baseW * mult).toFixed(2));
+    const avgMult = multSum / combos.length;
+    const nextW = Number((baseW * avgMult).toFixed(2));
     if (nextW >= 0.08) {
       narrowed[hc] = Math.min(1, nextW);
       keptClasses++;
@@ -236,22 +333,60 @@ function narrowRangeForPostflopAction(
   return keptClasses >= 6 ? narrowed : baseRange;
 }
 
-function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: string } {
+export interface InferredVillainRange {
+  range: RangeMatrix;
+  label: string;
+  context: RangeContext;
+  isCustomRange: boolean;
+  rangeTightenedByProfile: boolean;
+}
+
+export function inferVillainRange(spot: CoachSpotInput): InferredVillainRange {
+  const { profile, sourceLabel, isObserved } = resolveVillainProfile(spot);
+  const rangeTightenedByProfile = profile.rangeTightness < 0.98;
+  const facing = spot.facingBetCount ?? (spot.toCall > 0 ? 1 : 0);
+
   if (spot.villainRange && Object.keys(spot.villainRange).length > 0) {
+    const context: RangeContext =
+      spot.street === 'preflop'
+        ? facing === 0
+          ? 'call'
+          : facing === 1
+          ? 'open'
+          : facing === 2
+          ? 'threeBet'
+          : 'fourBet'
+        : facing >= 2
+        ? 'postflopRaise'
+        : spot.toCall > 0
+        ? 'postflopBet'
+        : 'postflopCall';
+    const baseLabel = spot.villainRangeLabel ?? 'Custom Range';
+    if (spot.applyArchetypeToCustomRange && sourceLabel !== 'GTO-Balanced') {
+      return {
+        range: adjustRangeForArchetype(spot.villainRange, profile, context),
+        label: `${baseLabel} (${sourceLabel})`,
+        context,
+        isCustomRange: true,
+        rangeTightenedByProfile,
+      };
+    }
     return {
       range: spot.villainRange,
-      label: spot.villainRangeLabel ?? 'Custom Range',
+      label: baseLabel,
+      context,
+      isCustomRange: true,
+      rangeTightenedByProfile: false,
     };
   }
 
-  const arch = spot.villainArchetype ?? 'GTO-Balanced';
   const vPos = spot.villainPosition ?? (spot.heroPosition === 'BTN' ? 'BB' : 'BTN');
-  const facing = spot.facingBetCount ?? (spot.toCall > 0 ? 1 : 0);
   const pfRaises = spot.preflopRaiseCount ?? 1;
   const isHU = Boolean(spot.isHeadsUp);
 
   let base: RangeMatrix;
   let label: string;
+  let context: RangeContext;
 
   if (spot.street === 'preflop') {
     if (facing === 0) {
@@ -259,6 +394,7 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
         SANDBOX_RANGE_PRESETS.find((p) => p.id === 'bb_defend')!.rangeString
       );
       label = `${vPos} Defense Range`;
+      context = 'call';
     } else if (facing === 1) {
       base = getRFIRange(
         vPos,
@@ -267,22 +403,31 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
         isHU
       );
       label = `${vPos} Open Range`;
+      context = 'open';
     } else if (facing === 2) {
       base = getFacingOpenRanges(vPos, spot.customOverrides).threeBet;
       label = `${vPos} 3-Bet Range`;
+      context = 'threeBet';
     } else {
       base = getFacingThreeBetRanges(spot.customOverrides).fourBet;
       label = `${vPos} 4-Bet+ Range`;
+      context = 'fourBet';
     }
+    // Adjust preflop range once using action context
+    base = adjustRangeForArchetype(base, profile, context);
   } else {
-    // Postflop inferred base range derived from preflop pot type & aggressor
+    // Postflop: adjust Villain's PREFLOP entry range first, THEN narrow by postflop aggression.
+    // This ensures e.g. a Calling Station's wide preflop call range isn't re-widened after a river raise.
+    let entryContext: RangeContext;
     if (pfRaises >= 2) {
       if (spot.isPreflopAggressor === false) {
         base = getFacingOpenRanges(vPos, spot.customOverrides).threeBet;
         label = `${vPos} 3-Bet Pot Range`;
+        entryContext = 'threeBet';
       } else {
         base = getFacingThreeBetRanges(spot.customOverrides).call;
         label = `${vPos} 3-Bet Call Range`;
+        entryContext = 'call';
       }
     } else if (spot.toCall > 0) {
       if (facing >= 2) {
@@ -290,23 +435,33 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
           SANDBOX_RANGE_PRESETS.find((p) => p.id === 'three_bet_polar')!.rangeString
         );
         label = `${vPos} Polarized Raise Range`;
+        entryContext = 'postflopRaise';
       } else if (spot.isPreflopAggressor === false) {
         base = getRFIRange(vPos, 100, spot.customOverrides, isHU);
         label = `${vPos} Aggressor Range`;
+        entryContext = 'open';
       } else {
         base = parseRangeString(
           SANDBOX_RANGE_PRESETS.find((p) => p.id === 'capped_call')!.rangeString
         );
         label = `${vPos} Betting Range`;
+        entryContext = 'call';
       }
     } else {
       base = parseRangeString(
         SANDBOX_RANGE_PRESETS.find((p) => p.id === 'capped_call')!.rangeString
       );
       label = `${vPos} Continuing Range`;
+      entryContext = 'call';
     }
 
-    // Narrow range based on prior-street and current-street postflop aggression
+    context =
+      facing >= 2 ? 'postflopRaise' : spot.toCall > 0 ? 'postflopBet' : 'postflopCall';
+
+    // 1. Apply archetype/HUD adjustment to the preflop entry range
+    base = adjustRangeForArchetype(base, profile, entryContext);
+
+    // 2. Narrow range based on prior-street and current-street postflop aggression + bluff frequency
     const postflopAgg = (spot.priorStreetAggression ?? 0) + (spot.toCall > 0 ? 1 : 0);
     if (postflopAgg > 0) {
       base = narrowRangeForPostflopAction(
@@ -315,7 +470,8 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
         spot.heroCards,
         spot.street,
         postflopAgg,
-        facing >= 2
+        facing >= 2,
+        profile
       );
       if (postflopAgg >= 2 && !label.includes('Narrowed')) {
         label = `${label} (Narrowed)`;
@@ -323,9 +479,13 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
     }
   }
 
+  const tag = isObserved || sourceLabel !== 'GTO-Balanced' ? ` (${sourceLabel})` : '';
   return {
-    range: adjustRangeForArchetype(base, arch),
-    label: arch === 'GTO-Balanced' ? label : `${label} (${arch})`,
+    range: base,
+    label: `${label}${tag}`,
+    context,
+    isCustomRange: false,
+    rangeTightenedByProfile,
   };
 }
 
@@ -449,6 +609,26 @@ function deriveDeterministicSeed(spot: CoachSpotInput): number {
   return h >>> 0;
 }
 
+/**
+ * Scales foldToBetBias proportionally with the base GTO fold equity (bet size) and
+ * attenuates positive fold bias when the opponent's range was already tightened to
+ * avoid double-counting tightness (especially on small bets).
+ */
+function computeAdjustedFoldBias(
+  profile: BotProfile,
+  baseFoldEq: number,
+  rangeTightenedByProfile: boolean,
+  lockFoldPct?: number
+): number {
+  if (lockFoldPct !== undefined) {
+    return clamp(lockFoldPct / 100, 0, 0.99) - baseFoldEq;
+  }
+  const sizeScale = clamp(baseFoldEq / 0.45, 0.45, 1.15);
+  const tightnessDamp =
+    rangeTightenedByProfile && profile.foldToBetBias > 0 ? 0.55 : 1.0;
+  return profile.foldToBetBias * sizeScale * tightnessDamp;
+}
+
 function adjustEquityMultiway(eq: number, extraPlayers: number): number {
   if (extraPlayers <= 0) return eq;
   return clamp(Math.pow(clamp(eq, 0.01, 0.995), 1 + 0.36 * extraPlayers), 0.02, 0.995);
@@ -477,7 +657,11 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
   const potBeforeBet = toCall > 0 ? Math.max(0.01, pot - toCall) : pot;
   const mdfPct = toCall > 0 ? calculateMDF(toCall, potBeforeBet) : 100;
 
-  const { range: villainRange, label: villainRangeLabel } = inferVillainRange(spot);
+  const {
+    range: villainRange,
+    label: villainRangeLabel,
+    rangeTightenedByProfile,
+  } = inferVillainRange(spot);
   const eqRes = calculateEquityVsRange(spot.heroCards, spot.board, villainRange, {
     maxIterations: spot.street === 'preflop' ? 3200 : 4000,
     timeBudgetMs: 70,
@@ -497,7 +681,7 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
     texture
   );
 
-  const profile = BOT_PROFILES[spot.villainArchetype ?? 'GTO-Balanced'];
+  const { profile } = resolveVillainProfile(spot);
   const isIP =
     spot.isInPosition ??
     (['BTN', 'CO'].includes(spot.heroPosition) && spot.villainPosition !== 'BTN');
@@ -522,6 +706,7 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
       bb,
       isIP,
       profile,
+      rangeTightenedByProfile,
       bluffBonus,
       extraPlayers,
       multiwayFoldScale,
@@ -547,6 +732,7 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
       draws,
       evalHandCategory: evalHand?.category ?? HandCategory.HIGH_CARD,
       profile,
+      rangeTightenedByProfile,
       bluffBonus,
       callBonus,
       extraPlayers,
@@ -569,6 +755,7 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
 
   return {
     engineSource: 'heuristic-ts',
+    solveMode: spot.solveMode ?? (spot.exploitOverride?.lockFoldPct !== undefined ? 'exploit' : undefined),
     stance,
     skillCategory,
     equityPct: Number((equity * 100).toFixed(1)),
@@ -603,7 +790,8 @@ interface PreflopBuildCtx {
   minRaiseTo: number;
   bb: number;
   isIP: boolean;
-  profile: (typeof BOT_PROFILES)[BotArchetype];
+  profile: BotProfile;
+  rangeTightenedByProfile: boolean;
   bluffBonus: number;
   extraPlayers: number;
   multiwayFoldScale: number;
@@ -624,6 +812,7 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
     bb,
     isIP,
     profile,
+    rangeTightenedByProfile,
     bluffBonus,
     extraPlayers,
     multiwayFoldScale,
@@ -642,7 +831,44 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
   const in4Bet = facing3Bet.fourBet[handClass] ?? 0;
   const inCall3Bet = facing3Bet.call[handClass] ?? 0;
 
-  const realization = isIP ? 1.04 : 0.91;
+  // Attenuate static GTO chart nudges when the villain profile deviates from GTO so
+  // exploitative EV math (equity vs adjusted range & fold equity) can move marginal hands.
+  const gtoDeviation = clamp(
+    Math.abs(profile.rangeTightness - 1) * 1.1 + Math.abs(profile.foldToBetBias) * 1.6,
+    0,
+    1
+  );
+  const chartWeight = 1 - 0.55 * gtoDeviation;
+
+function computePreflopRealization(
+  heroCards: readonly [Card, Card],
+  isIP: boolean,
+  effStackBB: number
+): number {
+  const c1 = heroCards[0];
+  const c2 = heroCards[1];
+  const isPair = c1.rank === c2.rank;
+  const isSuited = c1.suit === c2.suit;
+  const gap = Math.abs(c1.rank - c2.rank);
+  const hi = Math.max(c1.rank, c2.rank);
+
+  // Base positional realization
+  let eqr = isIP ? 1.04 : 0.91;
+  // Suited hands retain flush equity and playability much better postflop
+  if (isSuited) eqr += isIP ? 0.05 : 0.03;
+  // Connected hands (gap 1-2) realize straight equity smoothly
+  if (!isPair && gap <= 2 && hi <= 12) eqr += gap === 1 ? 0.03 : 0.015;
+  // Low/mid pocket pairs get set-mining implied odds when stacks are deep
+  if (isPair && effStackBB >= 25 && hi <= 10) eqr += Math.min(0.06, (effStackBB - 20) * 0.0012);
+  // Disconnected low offsuit hands suffer domination/under-realization OOP
+  if (!isPair && !isSuited && gap >= 4 && !isIP) eqr -= 0.03;
+
+  // At short stacks (<= 22 BB), realization converges toward 1.0 because stacks commit early
+  const stackBlend = clamp((effStackBB - 12) / 30, 0, 1);
+  const finalEqr = 1.0 + (eqr - 1.0) * stackBlend;
+  return clamp(finalEqr, 0.84, 1.14);
+}
+  const realization = computePreflopRealization(spot.heroCards, isIP, effStackBB);
   const effectiveEq = clamp(adjustEquityMultiway(equity, extraPlayers) * realization, 0.05, 0.95);
   void multiwayFoldScale;
 
@@ -675,7 +901,7 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
       else if (in4Bet > 0) chartCallAdj += 0.35 * in4Bet;
       else chartCallAdj -= 1.35;
     }
-    const callEV = round2(rawCallEV + chartCallAdj);
+    const callEV = round2(rawCallEV + chartCallAdj * chartWeight);
     const callChips = Math.min(spot.toCall, spot.heroStack);
 
     options.push({
@@ -727,19 +953,34 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
     if (facing === 0) {
       targetRaiseBB = bucket === 'SB' ? 3.0 : bucket === 'BTN' ? 2.5 : 2.5;
       actionLabelPrefix = 'Open Raise';
-      foldEq = clamp(0.46 + profile.foldToBetBias + bluffBonus, 0.25, 0.72);
+      const baseFold = 0.46;
+      foldEq = clamp(
+        baseFold + computeAdjustedFoldBias(profile, baseFold, rangeTightenedByProfile) + bluffBonus,
+        0.25,
+        0.72
+      );
       chartBonus = inRFI > 0 ? 0.85 * inRFI : -0.95;
     } else if (facing === 1) {
       const currentBetBB = (heroCurrentBet + spot.toCall) / bb;
       targetRaiseBB = Math.max(minRaiseTo / bb, currentBetBB * (isIP ? 3.0 : 3.6));
       actionLabelPrefix = '3-Bet';
-      foldEq = clamp(0.48 + profile.foldToBetBias + bluffBonus, 0.22, 0.68);
+      const baseFold = 0.48;
+      foldEq = clamp(
+        baseFold + computeAdjustedFoldBias(profile, baseFold, rangeTightenedByProfile) + bluffBonus,
+        0.22,
+        0.68
+      );
       chartBonus = in3Bet > 0 ? 1.35 * in3Bet : inCallOpen > 0 ? -0.45 : -1.65;
     } else {
       const currentBetBB = (heroCurrentBet + spot.toCall) / bb;
       targetRaiseBB = Math.max(minRaiseTo / bb, currentBetBB * 2.35);
       actionLabelPrefix = '4-Bet';
-      foldEq = clamp(0.44 + profile.foldToBetBias + bluffBonus, 0.2, 0.65);
+      const baseFold = 0.44;
+      foldEq = clamp(
+        baseFold + computeAdjustedFoldBias(profile, baseFold, rangeTightenedByProfile) + bluffBonus,
+        0.2,
+        0.65
+      );
       chartBonus = in4Bet > 0 ? 2.1 * in4Bet : -2.6;
     }
 
@@ -752,7 +993,9 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
     const tightenedEq = clamp(equity - (1 - equity) * foldEq * 0.28, 0.14, 0.88);
     const calledPotBB = potBB + addedBB + Math.max(0, clampedRaiseBB - (heroCurrentBet / bb + toCallBB));
     const raiseEV = round2(
-      foldEq * potBB + (1 - foldEq) * (tightenedEq * calledPotBB - addedBB) + chartBonus
+      foldEq * potBB +
+        (1 - foldEq) * (tightenedEq * calledPotBB - addedBB) +
+        chartBonus * chartWeight
     );
 
     if (!isAllInRaise) {
@@ -778,8 +1021,11 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
     // All-In option (especially relevant <= 25BB push/fold or facing 3-bet+)
     const shoveTotalBB = maxTotalBB;
     const shoveAddedBB = heroStackBB;
+    const shoveBaseFold = facing >= 2 ? 0.36 : effStackBB <= 22 ? 0.54 : 0.62;
     const shoveFoldEq = clamp(
-      (facing >= 2 ? 0.36 : effStackBB <= 22 ? 0.54 : 0.62) + profile.foldToBetBias + bluffBonus,
+      shoveBaseFold +
+        computeAdjustedFoldBias(profile, shoveBaseFold, rangeTightenedByProfile) +
+        bluffBonus,
       0.16,
       0.74
     );
@@ -792,12 +1038,12 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
     const shoveCalledPot = potBB + effAddedBB * 2 - toCallBB;
     let shoveAdj = 0;
     if (effStackBB <= 22 && (inRFI > 0 || in3Bet > 0 || in4Bet > 0)) {
-      shoveAdj = 0.75;
+      shoveAdj = 0.75 * chartWeight;
     } else if (effStackBB > 45 && facing <= 1) {
       // Deep-stack open-shoving 100BB is severely suboptimal vs normal sizing
       shoveAdj = -2.4;
     } else if (facing >= 2 && in4Bet > 0) {
-      shoveAdj = 1.65;
+      shoveAdj = 1.65 * chartWeight;
     }
     const shoveEV = round2(
       shoveFoldEq * potBB +
@@ -846,7 +1092,8 @@ interface PostflopBuildCtx {
   texture: BoardTexture;
   draws: DrawAnalysis;
   evalHandCategory: HandCategory;
-  profile: (typeof BOT_PROFILES)[BotArchetype];
+  profile: BotProfile;
+  rangeTightenedByProfile: boolean;
   bluffBonus: number;
   callBonus: number;
   extraPlayers: number;
@@ -873,6 +1120,7 @@ function buildPostflopOptions(ctx: PostflopBuildCtx) {
     draws,
     evalHandCategory,
     profile,
+    rangeTightenedByProfile,
     bluffBonus,
     callBonus,
     extraPlayers,
@@ -967,18 +1215,16 @@ function buildPostflopOptions(ctx: PostflopBuildCtx) {
     if (heroStackBB > toCallBB + 0.5 && stdRaiseTotalBB < maxTotalBB - 0.5) {
       const addedBB = stdRaiseTotalBB - heroCurrentBet / bb;
       const villainToCallBB = Math.max(0.1, stdRaiseTotalBB - (heroCurrentBet + toCall) / bb);
-      // Facing a river bet means Villain is already polarized/value-heavy; Nits betting river rarely fold to raises
+      // Facing a river bet means Villain is already polarized/value-heavy; low-bluff profiles rarely fold to raises
+      const baseRaiseFold =
+        (isRiver ? 0.24 : 0.38) + Math.min(0.16, (villainToCallBB / Math.max(1, potBB)) * 0.1);
       const riverBias = isRiver
-        ? profile.archetype === 'Nit'
+        ? profile.bluffFreq < 0.14
           ? -0.08
-          : profile.foldToBetBias * 0.35
-        : profile.foldToBetBias * 0.7;
+          : computeAdjustedFoldBias(profile, baseRaiseFold, rangeTightenedByProfile) * 0.35
+        : computeAdjustedFoldBias(profile, baseRaiseFold, rangeTightenedByProfile) * 0.7;
       const foldEq = clamp(
-        (isRiver ? 0.24 : 0.38) +
-          Math.min(0.16, (villainToCallBB / Math.max(1, potBB)) * 0.1) +
-          riverBias +
-          bluffBonus -
-          (texture.wetness === 'wet' && !isRiver ? 0.04 : 0),
+        baseRaiseFold + riverBias + bluffBonus - (texture.wetness === 'wet' && !isRiver ? 0.04 : 0),
         0.08,
         isRiver ? 0.52 : 0.64
       );
@@ -1028,17 +1274,18 @@ function buildPostflopOptions(ctx: PostflopBuildCtx) {
     if (heroStackBB > toCallBB + 0.25) {
       const addedBB = Math.min(heroStackBB, effStackBB);
       const villainToCallBB = Math.max(0.1, addedBB - toCallBB);
-      const riverBias = isRiver
-        ? profile.archetype === 'Nit'
-          ? -0.08
-          : profile.foldToBetBias * 0.35
-        : profile.foldToBetBias * 0.7;
       // Large overbet jams generate higher fold frequency against non-nut hands (GTO MDF = pot / (pot + bet))
       const mdfFoldTarget = villainToCallBB / (potBB + villainToCallBB);
+      const baseJamFold = isRiver
+        ? Math.max(0.28, mdfFoldTarget * 0.85)
+        : 0.42 + Math.min(0.22, mdfFoldTarget * 0.35);
+      const riverBias = isRiver
+        ? profile.bluffFreq < 0.14
+          ? -0.08
+          : computeAdjustedFoldBias(profile, baseJamFold, rangeTightenedByProfile) * 0.35
+        : computeAdjustedFoldBias(profile, baseJamFold, rangeTightenedByProfile) * 0.7;
       const foldEq = clamp(
-        (isRiver ? Math.max(0.28, mdfFoldTarget * 0.85) : 0.42 + Math.min(0.22, mdfFoldTarget * 0.35)) +
-          riverBias +
-          bluffBonus,
+        baseJamFold + riverBias + bluffBonus,
         0.12,
         isRiver ? 0.76 : 0.72
       );
@@ -1149,11 +1396,19 @@ function buildPostflopOptions(ctx: PostflopBuildCtx) {
     const textureFoldAdj =
       texture.wetness === 'dry' ? 0.03 : texture.wetness === 'wet' ? -0.04 : 0;
     const streetFoldAdj = isRiver ? -0.02 : 0.02;
+    const baseBetFold = gtoFoldEq * 0.94 + textureFoldAdj + streetFoldAdj;
     const foldEq = clamp(
-      (gtoFoldEq * 0.94 + textureFoldAdj + streetFoldAdj + profile.foldToBetBias + bluffBonus) *
+      (baseBetFold +
+        computeAdjustedFoldBias(
+          profile,
+          gtoFoldEq,
+          rangeTightenedByProfile,
+          spot.exploitOverride?.lockFoldPct
+        ) +
+        bluffBonus) *
         multiwayFoldScale,
-      0.08,
-      0.72
+      0.04,
+      0.95
     );
 
     // Benchmark Fix #2 (R2): Medium 1-pair hands on the river lose equity rapidly as bet size scales up
@@ -1258,9 +1513,16 @@ function buildPostflopOptions(ctx: PostflopBuildCtx) {
     // GTO MDF for large overbet: Villain folds ~(jam / (pot + jam)) of range (up to ~86% for 3-4x pot river jams)
     const gtoFoldEq = jamBB / (potBB + jamBB);
     const foldEq = clamp(
-      gtoFoldEq * (isRiver && jamBB > potBB * 1.5 ? 1.05 : 0.92) + profile.foldToBetBias + bluffBonus,
-      0.18,
-      0.86
+      gtoFoldEq * (isRiver && jamBB > potBB * 1.5 ? 1.05 : 0.92) +
+        computeAdjustedFoldBias(
+          profile,
+          gtoFoldEq,
+          rangeTightenedByProfile,
+          spot.exploitOverride?.lockFoldPct
+        ) +
+        bluffBonus,
+      0.04,
+      0.95
     );
     const rangeElasticity = equity >= 0.95 ? 0.04 : equity >= 0.86 ? 0.16 : 0.78;
     const eqWhenCalled = clamp(equity - (1 - equity) * foldEq * rangeElasticity, 0.02, 0.99);

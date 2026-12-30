@@ -686,9 +686,9 @@ describe('H2, H4, M6, M7 — buildWasmRequestFromSpot gating, rake passthrough &
     expect(getCfrIneligibilityReason({ ...baseRiverSpot, heroCurrentBet: 5 })).toMatch(/already bet/i);
     expect(buildWasmRequestFromSpot({ ...baseRiverSpot, heroCurrentBet: 5 })).toBeNull();
 
-    // 3-bet+ pot without explicit range gated out
-    expect(getCfrIneligibilityReason({ ...baseRiverSpot, preflopRaiseCount: 2 })).toMatch(/3-bet/i);
-    expect(buildWasmRequestFromSpot({ ...baseRiverSpot, preflopRaiseCount: 2 })).toBeNull();
+    // 3-bet+ pots are now supported directly using proper 3-bet/4-bet ranges
+    expect(getCfrIneligibilityReason({ ...baseRiverSpot, preflopRaiseCount: 2 })).toBeNull();
+    expect(buildWasmRequestFromSpot({ ...baseRiverSpot, preflopRaiseCount: 2 })).not.toBeNull();
 
     // Over-stack bet clamps facingBetTenths cleanly to effectiveStackTenths
     const shortHeroReq = buildWasmRequestFromSpot({

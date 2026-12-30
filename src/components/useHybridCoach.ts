@@ -14,13 +14,24 @@ export interface HybridCoachResult {
   cfrIneligibleReason: string | null;
   cfrError: string | null;
   canRunTurnCfr: boolean;
+  canRunFlopCfr: boolean;
   runTurnCfr: () => void;
+  runFlopCfr: () => void;
   cancelCfr: () => void;
 }
 
 export function buildHybridSpotKey(spot: CoachSpotInput | null): string {
   if (!spot) return '';
   const rangeSig = spot.villainRange ? rangeMatrixToString(spot.villainRange) : '';
+  const hudSig = spot.villainHUD
+    ? `${spot.villainHUD.handsPlayed},${spot.villainHUD.vpipHands},${spot.villainHUD.pfrHands},${spot.villainHUD.threeBetHands},${spot.villainHUD.postflopBetsRaises},${spot.villainHUD.postflopCalls}`
+    : '';
+  const lineSig = spot.streetActionLine
+    ? spot.streetActionLine.map((i) => `${i.kind}:${i.amountTenths ?? ''}`).join(',')
+    : '';
+  const expSig = spot.exploitOverride
+    ? `${spot.exploitOverride.lockFoldPct ?? ''},${spot.exploitOverride.bluffFreqScale ?? ''},${spot.exploitOverride.aggressionScale ?? ''}`
+    : '';
   return [
     spot.street,
     `${spot.heroCards[0].id},${spot.heroCards[1].id}`,
@@ -36,26 +47,33 @@ export function buildHybridSpotKey(spot: CoachSpotInput | null): string {
     String(spot.isPreflopAggressor ?? ''),
     String(spot.facingBetCount ?? ''),
     String(spot.preflopRaiseCount ?? ''),
+    String(spot.priorStreetAggression ?? 0),
+    lineSig,
     String(spot.playersInPot ?? 2),
     String(Boolean(spot.isHeadsUp)),
     String(spot.rakePct ?? 0),
     String(spot.rakeCapBB ?? 0),
     spot.villainArchetype ?? '',
+    spot.solveMode ?? '',
+    expSig,
+    hudSig,
+    String(Boolean(spot.applyArchetypeToCustomRange)),
     spot.villainRangeLabel ?? '',
     rangeSig,
   ].join('|');
 }
 
 /**
- * Upgrades eligible HU SRP River spots asynchronously via the non-blocking
- * postflop-solver WASM Web Worker, and provides a cancellable on-demand Turn CFR
- * trigger with a bounded time budget. Always keys CFR results to spotKey so
- * stale evaluations can never leak across renders.
+ * Upgrades eligible HU River spots asynchronously via the non-blocking
+ * postflop-solver WASM Web Worker, and provides cancellable on-demand Turn and
+ * Flop CFR triggers with bounded time budgets. Always keys CFR results to spotKey
+ * so stale evaluations can never leak across renders.
  */
 export function useHybridCoach(
   spot: CoachSpotInput | null,
   baseEvaluation: CoachEvaluation | null,
-  autoSolveRiver = true
+  autoSolveRiver = true,
+  includeRangeSummary = false
 ): HybridCoachResult {
   const [cfrState, setCfrState] = useState<{
     key: string;
@@ -112,7 +130,10 @@ export function useHybridCoach(
 
     setLoadingKey(spotKey);
     setErrorState(null);
-    solveSpotWithCfrWasm(spot, baseEvaluation, { timeoutMs: 5000 })
+    solveSpotWithCfrWasm(spot, baseEvaluation, {
+      timeoutMs: 6500,
+      includeRangeSummary,
+    })
       .then((upgraded) => {
         if (reqIdRef.current !== myReq) return;
         if (upgraded) {
@@ -139,7 +160,7 @@ export function useHybridCoach(
       cancelPendingCfrSolves();
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [spotKey, autoSolveRiver, cfrIneligibleReason]);
+  }, [spotKey, autoSolveRiver, cfrIneligibleReason, includeRangeSummary]);
 
   const cancelCfr = useCallback(() => {
     reqIdRef.current += 1;
@@ -148,49 +169,70 @@ export function useHybridCoach(
     setCfrElapsedMs(0);
   }, []);
 
-  const runTurnCfr = useCallback(() => {
-    if (
-      !spot ||
-      !baseEvaluation ||
-      spot.street !== 'turn' ||
-      cfrIneligibleReason !== null
-    ) {
-      return;
-    }
-    const myReq = ++reqIdRef.current;
-    const keyForSolve = spotKey;
-    setLoadingKey(keyForSolve);
-    setErrorState(null);
+  const triggerStreetCfr = useCallback(
+    (
+      targetStreet: 'turn' | 'flop',
+      opts: { maxIterations: number; targetExploitabilityPct: number; timeoutMs: number }
+    ) => {
+      if (
+        !spot ||
+        !baseEvaluation ||
+        spot.street !== targetStreet ||
+        cfrIneligibleReason !== null
+      ) {
+        return;
+      }
+      const myReq = ++reqIdRef.current;
+      const keyForSolve = spotKey;
+      setLoadingKey(keyForSolve);
+      setErrorState(null);
 
-    solveSpotWithCfrWasm(spot, baseEvaluation, {
-      maxIterations: 55,
-      targetExploitabilityPct: 1.0,
-      timeoutMs: 12000,
-    })
-      .then((upgraded) => {
-        if (reqIdRef.current !== myReq) return;
-        if (upgraded) {
-          setCfrState({ key: keyForSolve, evaluation: upgraded });
-        } else {
+      solveSpotWithCfrWasm(spot, baseEvaluation, {
+        ...opts,
+        includeRangeSummary,
+      })
+        .then((upgraded) => {
+          if (reqIdRef.current !== myReq) return;
+          if (upgraded) {
+            setCfrState({ key: keyForSolve, evaluation: upgraded });
+          } else {
+            setErrorState({
+              key: keyForSolve,
+              message: `${targetStreet === 'turn' ? 'Turn' : 'Flop'} solve exceeded time or memory budget — showing heuristic EV.`,
+            });
+          }
+        })
+        .catch((err) => {
+          if (reqIdRef.current !== myReq) return;
           setErrorState({
             key: keyForSolve,
-            message: 'Turn solve exceeded time budget — showing heuristic EV.',
+            message: err instanceof Error ? err.message : `${targetStreet} solve failed`,
           });
-        }
-      })
-      .catch((err) => {
-        if (reqIdRef.current !== myReq) return;
-        setErrorState({
-          key: keyForSolve,
-          message: err instanceof Error ? err.message : 'Turn solve failed',
+        })
+        .finally(() => {
+          if (reqIdRef.current === myReq) {
+            setLoadingKey(null);
+          }
         });
-      })
-      .finally(() => {
-        if (reqIdRef.current === myReq) {
-          setLoadingKey(null);
-        }
-      });
-  }, [spot, baseEvaluation, spotKey, cfrIneligibleReason]);
+    },
+    [spot, baseEvaluation, spotKey, cfrIneligibleReason, includeRangeSummary]
+  );
+
+  const runTurnCfr = useCallback(() => {
+    triggerStreetCfr('turn', {
+      maxIterations: 60,
+      targetExploitabilityPct: 0.9,
+      timeoutMs: 14000,
+    });
+  }, [triggerStreetCfr]);
+
+  const runFlopCfr = useCallback(() => {
+    triggerStreetCfr('flop', {
+      maxIterations: 32,
+      targetExploitabilityPct: 2.0,
+      timeoutMs: 25000,
+    });
+  }, [triggerStreetCfr]);
 
   return {
     evaluation: activeCfrEval ?? baseEvaluation,
@@ -205,7 +247,15 @@ export function useHybridCoach(
         !activeCfrEval &&
         !cfrLoading
     ),
+    canRunFlopCfr: Boolean(
+      spot &&
+        spot.street === 'flop' &&
+        cfrIneligibleReason === null &&
+        !activeCfrEval &&
+        !cfrLoading
+    ),
     runTurnCfr,
+    runFlopCfr,
     cancelCfr,
   };
 }

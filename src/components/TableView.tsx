@@ -185,11 +185,14 @@ export const TableView: React.FC<TableViewProps> = ({
   const bb = tableState.config.bigBlind;
   const fourColor = tableState.config.fourColorDeck;
 
+  const [solveMode, setSolveMode] = useState<'gto' | 'exploit'>('gto');
+
   // Live coach spot & instant evaluation when it's Hero's turn
   const liveSpot = useMemo(() => {
     if (!isHeroTurn) return null;
-    return buildCoachSpotInputFromTable(tableState);
-  }, [isHeroTurn, tableState]);
+    const raw = buildCoachSpotInputFromTable(tableState);
+    return raw ? { ...raw, solveMode } : null;
+  }, [isHeroTurn, tableState, solveMode]);
 
   const baseLiveEval = useMemo(() => {
     if (!liveSpot) return null;
@@ -203,7 +206,9 @@ export const TableView: React.FC<TableViewProps> = ({
     cfrIneligibleReason,
     cfrError,
     canRunTurnCfr,
+    canRunFlopCfr,
     runTurnCfr,
+    runFlopCfr,
     cancelCfr,
   } = useHybridCoach(liveSpot, baseLiveEval, !blindMode);
 
@@ -852,7 +857,11 @@ export const TableView: React.FC<TableViewProps> = ({
               cfrError={cfrError}
               canRunTurnCfr={canRunTurnCfr}
               onRunTurnCfr={runTurnCfr}
+              canRunFlopCfr={canRunFlopCfr}
+              onRunFlopCfr={runFlopCfr}
               onCancelCfr={cancelCfr}
+              solveMode={solveMode}
+              onChangeSolveMode={setSolveMode}
             />
 
             {/* Compact Live Action Feed */}

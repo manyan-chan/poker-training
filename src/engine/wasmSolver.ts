@@ -5,32 +5,49 @@ import {
   CoachEvaluation,
   CoachSpotInput,
   GameActionKind,
+  RangeClassStrategy,
+  SolveMode,
+  StreetActionLineItem,
   TacticalStance,
   evaluateSpot,
+  inferVillainRange,
+  resolveVillainProfile,
 } from './coach';
 import {
   DEFAULT_RFI_STRINGS,
   SANDBOX_RANGE_PRESETS,
   getFacingOpenRanges,
+  getFacingThreeBetRanges,
   getRFIRange,
 } from './ranges';
 
+export interface WasmExploitParams {
+  foldBias?: number;
+  bluffFreqScale?: number;
+  aggressionScale?: number;
+  lockFoldPct?: number;
+}
+
 export interface WasmSolveRequest {
-  street: 'river' | 'turn';
+  street: 'river' | 'turn' | 'flop';
   oopRange: string;
   ipRange: string;
   flop: string;
-  turn: string;
+  turn: string | null;
   river: string | null;
   startingPotTenths: number;
   effectiveStackTenths: number;
   heroIsIp: boolean;
   heroHand: string;
   facingBetTenths: number;
+  actionLine?: StreetActionLineItem[];
   rakeRate?: number;
   rakeCapTenths?: number;
   maxIterations?: number;
   targetExploitabilityPct?: number;
+  solveMode?: SolveMode;
+  exploitParams?: WasmExploitParams;
+  includeRangeSummary?: boolean;
 }
 
 export interface WasmSolverAction {
@@ -39,17 +56,29 @@ export interface WasmSolverAction {
   amountBb: number;
   probPct: number;
   evBb: number;
+  gtoProbPct?: number;
+  villainFoldPct?: number;
+  villainCallPct?: number;
+  villainRaisePct?: number;
 }
 
 export interface WasmSolveResponse {
   ok: boolean;
   error?: string | null;
   street: string;
+  solveMode?: SolveMode;
   exploitabilityPct: number;
   memMb: number;
   heroEquityPct: number;
+  heroEqr?: number;
   villainCombos: number;
+  lockedNodeCount?: number;
+  baselineGtoEvBb?: number;
+  exploitGainBb?: number;
+  gtoBestKind?: string;
+  gtoBestAmountBb?: number;
   actions: WasmSolverAction[];
+  rangeSummary?: RangeClassStrategy[];
   elapsedMs?: number;
 }
 
@@ -79,12 +108,15 @@ const DEFAULT_IP_RANGE = sanitizeRangeForPostflopSolver(DEFAULT_RFI_STRINGS.BTN)
 const VALID_CARD_CODE_RE = /^[2-9TJQKA][shdc]$/;
 
 /**
- * Checks whether a spot is cleanly supported by the fixed-tree HU SRP WASM CFR solver.
- * Returns null if eligible, or a short user-facing reason why heuristic EV is used instead.
+ * Checks whether a spot is supported by the HU postflop WASM CFR solver
+ * (River, Turn, and Flop; SRP and 3-bet+ pots; facing bets and raises via actionLine replay).
  */
 export function getCfrIneligibilityReason(spot: CoachSpotInput): string | null {
-  if (spot.street !== 'river' && spot.street !== 'turn') {
-    return 'Preflop/Flop spot (heuristic)';
+  if (spot.street === 'preflop') {
+    return 'Preflop spot (heuristic)';
+  }
+  if (spot.street === 'flop' && spot.board.length !== 3) {
+    return 'Incomplete flop board';
   }
   if (spot.street === 'turn' && spot.board.length !== 4) {
     return 'Incomplete turn board';
@@ -95,15 +127,13 @@ export function getCfrIneligibilityReason(spot: CoachSpotInput): string | null {
   if ((spot.playersInPot ?? 2) > 2) {
     return 'Multiway pot (heuristic)';
   }
+  const hasActionLine = Boolean(spot.streetActionLine && spot.streetActionLine.length > 0);
   const facing = spot.facingBetCount ?? (spot.toCall > 0 ? 1 : 0);
-  if (facing > 1) {
+  if (facing > 1 && !hasActionLine) {
     return 'Facing a raise (heuristic)';
   }
-  if ((spot.heroCurrentBet ?? 0) > 0.001) {
+  if ((spot.heroCurrentBet ?? 0) > 0.001 && !hasActionLine) {
     return 'Hero already bet this street (heuristic)';
-  }
-  if ((spot.preflopRaiseCount ?? 1) > 1 && !spot.villainRange) {
-    return '3-bet+ pot (heuristic)';
   }
   if (spot.heroStack <= 0.01 || spot.villainStack + spot.toCall <= 0.01) {
     return 'No effective stack remaining';
@@ -126,19 +156,37 @@ export function getCfrIneligibilityReason(spot: CoachSpotInput): string | null {
 
 export function buildWasmRequestFromSpot(
   spot: CoachSpotInput,
-  options?: { maxIterations?: number; targetExploitabilityPct?: number }
+  options?: {
+    maxIterations?: number;
+    targetExploitabilityPct?: number;
+    includeRangeSummary?: boolean;
+  }
 ): WasmSolveRequest | null {
   if (getCfrIneligibilityReason(spot) !== null) {
     return null;
   }
 
   const bb = Math.max(0.01, spot.bigBlind);
+  const heroCurrentBB = Math.max(0, (spot.heroCurrentBet ?? 0) / bb);
   const rawFacingBB = Math.max(0, spot.toCall / bb);
   const totalPotBB = Math.max(1, spot.pot / bb);
-  const startingPotBB = Math.max(1, rawFacingBB > 0 ? totalPotBB - rawFacingBB : totalPotBB);
+  const hasActionLine = Boolean(spot.streetActionLine && spot.streetActionLine.length > 0);
+
+  // Reconstruct true start-of-street pot and effective stack when replaying current-street actions
+  const villainCurrentBB = heroCurrentBB + rawFacingBB;
+  const startingPotBB = Math.max(
+    1,
+    hasActionLine
+      ? totalPotBB - heroCurrentBB - villainCurrentBB
+      : rawFacingBB > 0
+      ? totalPotBB - rawFacingBB
+      : totalPotBB
+  );
   const effStackBB = Math.max(
     1,
-    Math.min(spot.heroStack / bb, spot.villainStack / bb + rawFacingBB)
+    hasActionLine
+      ? Math.min(spot.heroStack / bb + heroCurrentBB, spot.villainStack / bb + villainCurrentBB)
+      : Math.min(spot.heroStack / bb, spot.villainStack / bb + rawFacingBB)
   );
   const facingBetBB = Math.min(rawFacingBB, effStackBB);
 
@@ -147,30 +195,28 @@ export function buildWasmRequestFromSpot(
     (['BTN', 'CO'].includes(spot.heroPosition) && spot.villainPosition !== 'BTN');
 
   const isHU = Boolean(spot.isHeadsUp);
-  const vPos = spot.villainPosition ?? (heroIsIp ? 'BB' : 'BTN');
+  const pfRaises = spot.preflopRaiseCount ?? 1;
+  const { range: inferredVillainRange } = inferVillainRange(spot);
+  const { profile: resolvedProfile } = resolveVillainProfile(spot);
 
-  // Derive ranges from preflop aggressor/defender roles rather than hard-wiring IP/OOP
-  let villainRangeStr: string;
-  if (spot.villainRange && Object.keys(spot.villainRange).length > 0) {
-    villainRangeStr = sanitizeRangeForPostflopSolver(rangeMatrixToString(spot.villainRange));
-  } else if (spot.isPreflopAggressor === false) {
-    villainRangeStr = sanitizeRangeForPostflopSolver(
-      rangeMatrixToString(getRFIRange(vPos, 100, spot.customOverrides, isHU))
-    );
-  } else if (spot.isPreflopAggressor === true) {
-    const callDefend = getFacingOpenRanges(vPos, spot.customOverrides).call;
-    villainRangeStr =
-      sanitizeRangeForPostflopSolver(rangeMatrixToString(callDefend)) || DEFAULT_OOP_RANGE;
-  } else {
-    villainRangeStr = sanitizeRangeForPostflopSolver(
-      heroIsIp
-        ? DEFAULT_OOP_RANGE
-        : rangeMatrixToString(getRFIRange(vPos, 100, spot.customOverrides, isHU))
-    );
-  }
+  // Use the exact same inferred, archetype/HUD-adjusted, and postflop-narrowed range as coach.ts
+  // (explicit spot.villainRange is preserved verbatim unless applyArchetypeToCustomRange is set).
+  const villainRangeStr = sanitizeRangeForPostflopSolver(
+    rangeMatrixToString(inferredVillainRange)
+  );
 
   let heroRangeStr: string;
-  if (spot.isPreflopAggressor === true) {
+  if (pfRaises >= 2) {
+    if (spot.isPreflopAggressor === true) {
+      const threeBet = getFacingOpenRanges(spot.heroPosition, spot.customOverrides).threeBet;
+      heroRangeStr =
+        sanitizeRangeForPostflopSolver(rangeMatrixToString(threeBet)) || DEFAULT_IP_RANGE;
+    } else {
+      const call3 = getFacingThreeBetRanges(spot.customOverrides).call;
+      heroRangeStr =
+        sanitizeRangeForPostflopSolver(rangeMatrixToString(call3)) || DEFAULT_OOP_RANGE;
+    }
+  } else if (spot.isPreflopAggressor === true) {
     heroRangeStr = sanitizeRangeForPostflopSolver(
       rangeMatrixToString(getRFIRange(spot.heroPosition, 100, spot.customOverrides, isHU))
     );
@@ -187,7 +233,7 @@ export function buildWasmRequestFromSpot(
   }
 
   const flop = `${spot.board[0].code}${spot.board[1].code}${spot.board[2].code}`;
-  const turn = spot.board[3].code;
+  const turn = spot.street === 'flop' ? null : spot.board[3].code;
   const river = spot.street === 'river' ? spot.board[4].code : null;
   const heroHand = `${spot.heroCards[0].code}${spot.heroCards[1].code}`;
 
@@ -200,8 +246,33 @@ export function buildWasmRequestFromSpot(
       ? Math.round(spot.rakeCapBB * 10)
       : 0;
 
+  const solveMode: SolveMode =
+    spot.solveMode ??
+    (spot.exploitOverride?.lockFoldPct !== undefined ? 'exploit' : 'gto');
+
+  let exploitParams: WasmExploitParams | undefined;
+  if (solveMode === 'exploit') {
+    const dampFold =
+      resolvedProfile.rangeTightness < 0.98 && resolvedProfile.foldToBetBias > 0 ? 0.7 : 1.0;
+    exploitParams = {
+      foldBias: Number((resolvedProfile.foldToBetBias * dampFold).toFixed(3)),
+      bluffFreqScale:
+        spot.exploitOverride?.bluffFreqScale ??
+        Number(Math.max(0.2, Math.min(2.0, resolvedProfile.bluffFreq / 0.28)).toFixed(2)),
+      aggressionScale:
+        spot.exploitOverride?.aggressionScale ??
+        Number(Math.max(0.4, Math.min(1.6, resolvedProfile.cbetFreq / 0.62)).toFixed(2)),
+      lockFoldPct: spot.exploitOverride?.lockFoldPct,
+    };
+  }
+
+  const defaultIters =
+    spot.street === 'river' ? 280 : spot.street === 'turn' ? 60 : 22;
+  const defaultTarget =
+    spot.street === 'river' ? 0.25 : spot.street === 'turn' ? 0.9 : 2.5;
+
   return {
-    street: spot.street as 'river' | 'turn',
+    street: spot.street as 'river' | 'turn' | 'flop',
     oopRange: heroIsIp ? villainRangeStr || DEFAULT_OOP_RANGE : heroRangeStr || DEFAULT_OOP_RANGE,
     ipRange: heroIsIp ? heroRangeStr || DEFAULT_IP_RANGE : villainRangeStr || DEFAULT_IP_RANGE,
     flop,
@@ -212,11 +283,14 @@ export function buildWasmRequestFromSpot(
     heroIsIp,
     heroHand,
     facingBetTenths: Math.max(0, Math.round(facingBetBB * 10)),
+    actionLine: hasActionLine ? spot.streetActionLine : undefined,
     rakeRate,
     rakeCapTenths,
-    maxIterations: options?.maxIterations ?? (spot.street === 'river' ? 260 : 55),
-    targetExploitabilityPct:
-      options?.targetExploitabilityPct ?? (spot.street === 'river' ? 0.3 : 1.0),
+    maxIterations: options?.maxIterations ?? defaultIters,
+    targetExploitabilityPct: options?.targetExploitabilityPct ?? defaultTarget,
+    solveMode,
+    exploitParams,
+    includeRangeSummary: options?.includeRangeSummary ?? false,
   };
 }
 
@@ -225,7 +299,8 @@ function mapCfrActionToOption(
   potBeforeBetBB: number,
   bb: number,
   heroCurrentBet: number,
-  betIdx: number
+  betIdx: number,
+  isExploitMode: boolean
 ): CoachActionOption {
   let id: CoachActionId;
   let label: string;
@@ -271,14 +346,22 @@ function mapCfrActionToOption(
     }
   }
 
+  const modeTag = isExploitMode ? 'exploitative node-locked CFR' : 'HU CFR';
   const freqNote =
     act.probPct >= 85
-      ? `Primary solver-approximated line (${act.probPct.toFixed(0)}% frequency in HU SRP tree).`
+      ? `Primary solver line (${act.probPct.toFixed(0)}% in ${modeTag}).`
       : act.probPct >= 15
-      ? `Mixed solver-approximated line (${act.probPct.toFixed(0)}% frequency — near-indifferent EV).`
+      ? `Mixed solver line (${act.probPct.toFixed(0)}% — near-indifferent EV).`
       : act.probPct > 0
       ? `Low-frequency solver mix (${act.probPct.toFixed(0)}%).`
-      : `0% frequency in approximated CFR tree.`;
+      : `0% frequency in ${modeTag} tree.`;
+
+  const respNote =
+    act.villainFoldPct !== undefined && act.villainCallPct !== undefined
+      ? ` Villain folds ${Math.round(act.villainFoldPct)}%, calls ${Math.round(act.villainCallPct)}%${
+          (act.villainRaisePct ?? 0) >= 1 ? `, raises ${Math.round(act.villainRaisePct ?? 0)}%` : ''
+        }.`
+      : '';
 
   return {
     id,
@@ -291,9 +374,13 @@ function mapCfrActionToOption(
     evLossBB: 0,
     isOptimal: false,
     gtoFreqPct: Number(act.probPct.toFixed(1)),
-    foldEquityPct: 0,
+    gtoBaselineFreqPct: act.gtoProbPct !== undefined ? Number(act.gtoProbPct.toFixed(1)) : undefined,
+    villainFoldPct: act.villainFoldPct,
+    villainCallPct: act.villainCallPct,
+    villainRaisePct: act.villainRaisePct,
+    foldEquityPct: act.villainFoldPct !== undefined ? Math.round(act.villainFoldPct) : 0,
     equityWhenCalledPct: 0,
-    rationale: freqNote,
+    rationale: `${freqNote}${respNote}`,
   };
 }
 
@@ -320,10 +407,18 @@ export function mergeCfrIntoEvaluation(
     1,
     (spot.toCall > 0 ? spot.pot - spot.toCall : spot.pot) / bb
   );
+  const isExploitMode = cfr.solveMode === 'exploit' && (cfr.lockedNodeCount ?? 0) > 0;
 
   let betCounter = 0;
   const mapped: CoachActionOption[] = cfr.actions.map((act) => {
-    const opt = mapCfrActionToOption(act, potBeforeBetBB, bb, heroCurrentBet, betCounter);
+    const opt = mapCfrActionToOption(
+      act,
+      potBeforeBetBB,
+      bb,
+      heroCurrentBet,
+      betCounter,
+      isExploitMode
+    );
     if (act.kind === 'bet') betCounter++;
     return opt;
   });
@@ -339,7 +434,7 @@ export function mergeCfrIntoEvaluation(
     seenIds.add(opt.id);
   }
 
-  // Sort by highest EV descending (breaking ties by highest Nash frequency)
+  // Sort by highest EV descending (breaking ties by highest solver frequency)
   mapped.sort((a, b) =>
     Math.abs(b.evBB - a.evBB) > 0.02
       ? b.evBB - a.evBB
@@ -360,18 +455,36 @@ export function mergeCfrIntoEvaluation(
     .map((o) => `${o.shortLabel} ${Math.round(o.gtoFreqPct ?? 0)}%`)
     .join(' / ');
 
+  const { label: syncedVillainLabel } = inferVillainRange(spot);
+  const { profile: resolvedProfile } = resolveVillainProfile(spot);
+  const modeNote = isExploitMode
+    ? ` — Exploitative Best Response (${cfr.lockedNodeCount} locked nodes${
+        (cfr.exploitGainBb ?? 0) > 0.02 ? `, +${cfr.exploitGainBb?.toFixed(2)} BB vs GTO` : ''
+      })`
+    : Math.abs(resolvedProfile.foldToBetBias) >= 0.04
+    ? ' — Nash vs range, no fold-bias node-lock'
+    : '';
+
   return {
     ...baseEval,
     engineSource: 'cfr-wasm',
+    solveMode: isExploitMode ? 'exploit' : 'gto',
     exploitabilityPct: cfr.exploitabilityPct,
     solveTimeMs: cfr.elapsedMs,
+    heroEqr: cfr.heroEqr,
+    lockedNodeCount: cfr.lockedNodeCount,
+    baselineGtoEvBB: cfr.baselineGtoEvBb,
+    exploitGainBB: cfr.exploitGainBb,
+    gtoBestKind: cfr.gtoBestKind,
+    rangeStrategy: cfr.rangeSummary,
     stance,
     equityPct: cfr.heroEquityPct,
     equityMethod: 'cfr',
+    villainRangeLabel: syncedVillainLabel,
     villainCombos: cfr.villainCombos,
     options: mapped,
     bestAction,
-    summary: `Solver-Approximated CFR (${cfr.exploitabilityPct.toFixed(2)}% expl): ${mixSummary || bestAction.label} — leads at ${bestAction.evBB >= 0 ? '+' : ''}${bestAction.evBB.toFixed(2)} BB EV (${cfr.heroEquityPct.toFixed(1)}% equity vs assumed range at this node).`,
+    summary: `Solver-Approximated CFR (${cfr.exploitabilityPct.toFixed(2)}% expl${modeNote}): ${mixSummary || bestAction.label} — leads at ${bestAction.evBB >= 0 ? '+' : ''}${bestAction.evBB.toFixed(2)} BB EV (${cfr.heroEquityPct.toFixed(1)}% equity vs ${syncedVillainLabel}).`,
   };
 }
 
@@ -628,9 +741,11 @@ function getOrCreateWorker(): Worker | null {
 }
 
 async function runBrowserDirectWasm(req: WasmSolveRequest): Promise<WasmSolveResponse> {
-  // Never block the browser main thread with a multi-second turn solve
-  if (req.street === 'turn') {
-    throw new Error('Turn CFR solving requires a Web Worker and will not run on the main thread');
+  // Never block the browser main thread with a multi-second turn/flop solve
+  if (req.street === 'turn' || req.street === 'flop') {
+    throw new Error(
+      `${req.street} CFR solving requires a Web Worker and will not run on the main thread`
+    );
   }
   const bytes = await fetchBrowserWasmBytes();
   // Yield a macrotask so UI loading indicators paint before running synchronous WASM
@@ -639,9 +754,9 @@ async function runBrowserDirectWasm(req: WasmSolveRequest): Promise<WasmSolveRes
 }
 
 /**
- * Solves an eligible River or Turn spot asynchronously using b-inary/postflop-solver WASM
+ * Solves an eligible River, Turn, or Flop spot asynchronously using b-inary/postflop-solver WASM
  * inside a non-blocking Web Worker (with cancellation & timeouts), returning a
- * solver-approximated CoachEvaluation. Never runs Turn solves on the main thread.
+ * solver-approximated CoachEvaluation (or two-pass node-locked Exploitative Best Response).
  */
 export async function solveSpotWithCfrWasm(
   spot: CoachSpotInput,
@@ -650,6 +765,7 @@ export async function solveSpotWithCfrWasm(
     maxIterations?: number;
     targetExploitabilityPct?: number;
     timeoutMs?: number;
+    includeRangeSummary?: boolean;
   }
 ): Promise<CoachEvaluation | null> {
   const req = buildWasmRequestFromSpot(spot, options);
@@ -669,7 +785,9 @@ export async function solveSpotWithCfrWasm(
 
   let resp: WasmSolveResponse | null = null;
   const worker = getOrCreateWorker();
-  const timeoutMs = options?.timeoutMs ?? (req.street === 'river' ? 5000 : 12000);
+  const timeoutMs =
+    options?.timeoutMs ??
+    (req.street === 'river' ? 6000 : req.street === 'turn' ? 14000 : 25000);
 
   if (worker) {
     try {

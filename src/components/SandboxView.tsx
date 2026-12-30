@@ -150,6 +150,10 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
   const [heroPos, setHeroPos] = useState<Position>('BTN');
   const [villainPos, setVillainPos] = useState<Position>('BB');
   const [archetype, setArchetype] = useState<BotArchetype>('TAG');
+  const [applyArchetypeToRange, setApplyArchetypeToRange] = useState<boolean>(false);
+  const [solveMode, setSolveMode] = useState<'gto' | 'exploit'>('gto');
+  const [useCustomFoldLock, setUseCustomFoldLock] = useState<boolean>(false);
+  const [customFoldLockPct, setCustomFoldLockPct] = useState<number>(65);
   const [potBB, setPotBB] = useState<number>(8.5);
   const [toCallBB, setToCallBB] = useState<number>(0);
   const [effStackBB, setEffStackBB] = useState<number>(92);
@@ -296,6 +300,12 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
       villainArchetype: archetype,
       villainRange,
       villainRangeLabel: rangeLabel,
+      applyArchetypeToCustomRange: applyArchetypeToRange,
+      solveMode,
+      exploitOverride:
+        solveMode === 'exploit' && useCustomFoldLock
+          ? { lockFoldPct: customFoldLockPct }
+          : undefined,
       pot: Math.max(1, potBB),
       toCall: Math.max(0, toCallBB),
       heroStack: Math.max(1, effStackBB),
@@ -311,6 +321,10 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
     heroPos,
     villainPos,
     archetype,
+    applyArchetypeToRange,
+    solveMode,
+    useCustomFoldLock,
+    customFoldLockPct,
     villainRange,
     rangeLabel,
     potBB,
@@ -330,9 +344,11 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
     cfrIneligibleReason,
     cfrError,
     canRunTurnCfr,
+    canRunFlopCfr,
     runTurnCfr,
+    runFlopCfr,
     cancelCfr,
-  } = useHybridCoach(sandboxSpot, baseEvaluation, true);
+  } = useHybridCoach(sandboxSpot, baseEvaluation, true, true);
 
   return (
     <div
@@ -631,6 +647,54 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
                   );
                 })}
               </select>
+              <label className="mt-1.5 flex cursor-pointer items-center gap-1.5 text-[10px] text-emerald-200/70">
+                <input
+                  type="checkbox"
+                  checked={applyArchetypeToRange}
+                  onChange={(e) => setApplyArchetypeToRange(e.target.checked)}
+                  className="h-3 w-3 rounded border-emerald-300/30 bg-black/50 accent-amber-400"
+                />
+                <span>
+                  {locale === 'zh-Hant'
+                    ? '依對手風格調整右側自訂範圍（未勾選時僅套用棄牌偏差）'
+                    : 'Scale custom range by archetype (unchecked: range used as-is)'}
+                </span>
+              </label>
+              {solveMode === 'exploit' && (
+                <div className="mt-2 rounded-lg border border-amber-400/25 bg-amber-500/10 p-2">
+                  <label className="flex cursor-pointer items-center justify-between gap-2 text-[10px] font-semibold text-amber-200">
+                    <span className="flex items-center gap-1.5">
+                      <input
+                        type="checkbox"
+                        checked={useCustomFoldLock}
+                        onChange={(e) => setUseCustomFoldLock(e.target.checked)}
+                        className="h-3 w-3 rounded border-amber-300/40 bg-black/50 accent-amber-400"
+                      />
+                      {locale === 'zh-Hant'
+                        ? '節點鎖定：對手面對下注棄牌率'
+                        : 'Node-Lock: Villain Fold% vs Bet'}
+                    </span>
+                    <span className="font-mono-num">
+                      {useCustomFoldLock
+                        ? `${customFoldLockPct}%`
+                        : locale === 'zh-Hant'
+                        ? '依風格自動'
+                        : 'Auto'}
+                    </span>
+                  </label>
+                  {useCustomFoldLock && (
+                    <input
+                      type="range"
+                      min={5}
+                      max={95}
+                      step={5}
+                      value={customFoldLockPct}
+                      onChange={(e) => setCustomFoldLockPct(Number(e.target.value))}
+                      className="mt-1.5 h-1.5 w-full cursor-pointer accent-amber-400"
+                    />
+                  )}
+                </div>
+              )}
             </div>
           </div>
         </div>
@@ -773,8 +837,77 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             cfrError={cfrError}
             canRunTurnCfr={canRunTurnCfr}
             onRunTurnCfr={runTurnCfr}
+            canRunFlopCfr={canRunFlopCfr}
+            onRunFlopCfr={runFlopCfr}
             onCancelCfr={cancelCfr}
+            solveMode={solveMode}
+            onChangeSolveMode={setSolveMode}
           />
+
+          {evaluation?.engineSource === 'cfr-wasm' &&
+            evaluation.rangeStrategy &&
+            evaluation.rangeStrategy.length > 0 && (
+              <div className="panel-jade rounded-2xl p-3">
+                <div className="mb-2 flex items-center justify-between text-[10px] font-bold uppercase tracking-wider text-emerald-200/80">
+                  <span>
+                    {locale === 'zh-Hant'
+                      ? 'Hero 全範圍 CFR 策略 (13×13)'
+                      : 'Hero Range Strategy (13×13 CFR)'}
+                  </span>
+                  <span className="font-mono-num text-[9px] text-emerald-200/60">
+                    {locale === 'zh-Hant'
+                      ? '綠=加/下 · 藍=過/跟 · 紅=棄'
+                      : 'G=Bet/R · B=Chk/C · R=Fold'}
+                  </span>
+                </div>
+                <div className="grid grid-cols-13 gap-[2px]">
+                  {(() => {
+                    const stratMap = new Map(
+                      evaluation.rangeStrategy!.map((s) => [s.handClass, s])
+                    );
+                    const ranks = ['A', 'K', 'Q', 'J', 'T', '9', '8', '7', '6', '5', '4', '3', '2'];
+                    return ranks.flatMap((r1, ri) =>
+                      ranks.map((r2, ci) => {
+                        const hc =
+                          ri === ci
+                            ? `${r1}${r2}`
+                            : ri < ci
+                            ? `${r1}${r2}s`
+                            : `${r2}${r1}o`;
+                        const cell = stratMap.get(hc);
+                        if (!cell) {
+                          return (
+                            <div
+                              key={hc}
+                              title={`${hc}: not in range`}
+                              className="flex aspect-square items-center justify-center rounded-[2px] bg-black/30 text-[7px] text-stone-600"
+                            >
+                              {hc}
+                            </div>
+                          );
+                        }
+                        const agg = Math.min(100, cell.betPct + cell.raisePct + cell.allInPct);
+                        const pass = Math.min(100, cell.checkPct + cell.callPct);
+                        const fold = Math.min(100, cell.foldPct);
+                        const bg = `linear-gradient(90deg, rgba(16,185,129,0.72) 0% ${agg}%, rgba(56,189,248,0.6) ${agg}% ${
+                          agg + pass
+                        }%, rgba(244,63,94,0.62) ${agg + pass}% 100%)`;
+                        return (
+                          <div
+                            key={hc}
+                            title={`${hc} (${cell.combos.toFixed(1)}c, EV ${cell.evBb >= 0 ? '+' : ''}${cell.evBb.toFixed(2)} BB) | B/R ${agg.toFixed(0)}% · Chk/C ${pass.toFixed(0)}% · F ${fold.toFixed(0)}%`}
+                            style={{ background: bg }}
+                            className="flex aspect-square items-center justify-center rounded-[2px] text-[7px] font-bold text-white drop-shadow-[0_1px_1px_rgba(0,0,0,0.85)]"
+                          >
+                            {hc.length === 2 ? hc : hc.slice(0, 2)}
+                          </div>
+                        );
+                      })
+                    );
+                  })()}
+                </div>
+              </div>
+            )}
         </div>
       </div>
     </div>
