@@ -34,18 +34,25 @@ jobs:
       - name: Build production bundle
         run: npm run build
 
+      - name: Install pinned Rust toolchain & wasm32 target
+        working-directory: wasm-solver
+        run: |
+          CHANNEL=$(grep '^channel' rust-toolchain.toml | cut -d'"' -f2)
+          rustup toolchain install "${CHANNEL}" --target wasm32-unknown-unknown --profile minimal
+          rustc --version
+
       - name: Run Rust solver unit tests
-        run: cargo test --manifest-path wasm-solver/Cargo.toml --locked
+        working-directory: wasm-solver
+        run: cargo test --release --locked
 
       - name: Verify reproducible WASM binary matches committed artifact
+        working-directory: wasm-solver
         run: |
-          RUSTFLAGS='--cap-lints warn' cargo build \
-            --release \
-            --target wasm32-unknown-unknown \
-            --manifest-path wasm-solver/Cargo.toml \
-            --locked
-          BUILT_SHA=$(sha256sum wasm-solver/target/wasm32-unknown-unknown/release/postflop_wasm.wasm | awk '{print $1}')
-          COMMITTED_SHA=$(sha256sum public/solver/postflop_wasm.wasm | awk '{print $1}')
+          CARGO_HOME_DIR="${CARGO_HOME:-$HOME/.cargo}"
+          RUSTFLAGS="--cap-lints warn --remap-path-prefix=${CARGO_HOME_DIR}=/cargo --remap-path-prefix=$(pwd)=/workspace" \
+            cargo build --release --target wasm32-unknown-unknown --locked
+          BUILT_SHA=$(sha256sum target/wasm32-unknown-unknown/release/postflop_wasm.wasm | awk '{print $1}')
+          COMMITTED_SHA=$(sha256sum ../public/solver/postflop_wasm.wasm | awk '{print $1}')
           echo "Built SHA-256:     ${BUILT_SHA}"
           echo "Committed SHA-256: ${COMMITTED_SHA}"
           if [ "${BUILT_SHA}" != "${COMMITTED_SHA}" ]; then
