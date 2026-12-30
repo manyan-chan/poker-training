@@ -90,4 +90,11 @@ describe('i18n Traditional Chinese (zh-Hant) localization', () => {
     expect(localizeHandLabel('Pair of Aces', 'en')).toBe('Pair of Aces');
     expect(localizeBoardTag('Rainbow', 'en')).toBe('Rainbow');
   });
+
+  it('safely handles undefined or empty blocker notes in zh-Hant and en', () => {
+    expect(localizeBlockerNote(undefined, 'zh-Hant')).toBe('');
+    expect(localizeBlockerNote(null, 'zh-Hant')).toBe('');
+    expect(localizeBlockerNote('', 'zh-Hant')).toBe('');
+    expect(localizeBlockerNote(undefined, 'en')).toBe('');
+  });
 });

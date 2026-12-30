@@ -455,7 +455,8 @@ export function localizeRangeLabel(label: string, locale: Locale): string {
   return out;
 }
 
-export function localizeBlockerNote(note: string, locale: Locale): string {
+export function localizeBlockerNote(note: string | undefined | null, locale: Locale): string {
+  if (!note) return '';
   if (locale !== 'zh-Hant') return note;
   let m: RegExpMatchArray | null;
   if (note === 'Ace blocker removes 50% of Villain AA and 25% of AK combos.') {

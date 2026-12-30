@@ -389,10 +389,12 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
       {/* Blockers & Skill Tag */}
       {!compact && (
         <div className="flex flex-col gap-1 border-t border-emerald-200/10 pt-2 text-[11px] text-emerald-100/70">
-          <div>
-            <span className="font-semibold text-amber-300/90">{t.blockersLabel}</span>
-            {localizeBlockerNote(evaluation.blockerNotes[0], locale)}
-          </div>
+          {evaluation.blockerNotes.length > 0 && (
+            <div>
+              <span className="font-semibold text-amber-300/90">{t.blockersLabel}</span>
+              {localizeBlockerNote(evaluation.blockerNotes[0], locale)}
+            </div>
+          )}
           <div className="text-[10px] text-emerald-200/50">
             {t.skillFocusLabel}
             {localizeSkillCategory(evaluation.skillCategory, locale)}
