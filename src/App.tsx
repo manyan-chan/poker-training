@@ -124,14 +124,14 @@ export default function App() {
                 Hold&apos;em Edge
               </h1>
               <p className="hidden text-[10px] font-medium text-emerald-200/60 xl:block">
-                NLHE AI Strategy Trainer · Offline CFR-WASM
+                NLHE AI Strategy Trainer · On-Device CFR-WASM
               </p>
             </div>
           </div>
 
           {/* Mobile Status Pill (tabs live in thumb-friendly bottom bar below <md) */}
           <span className="md:hidden rounded-full border border-emerald-400/25 bg-emerald-950/70 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-200">
-            GTO CFR-WASM · Offline
+            GTO Solver · On-Device
           </span>
 
           {/* Desktop & Landscape 5-Tab Navigation Bar (>= md, fits cleanly inside 844px!) */}
