@@ -1,7 +1,9 @@
 import {
+  ALL_169_HANDS,
   Card,
   RANK_NAMES,
   SUIT_SYMBOLS,
+  expandHandClassToCombos,
   handClassFromCards,
   parseRangeString,
 } from './cards';
@@ -81,9 +83,17 @@ export interface CoachSpotInput {
   heroCurrentBet?: number;
   /** Preflop: 0=unopened, 1=facing open, 2=facing 3-bet, 3+=4-bet+. Postflop: 0=checked to, 1=facing bet, 2+=facing raise */
   facingBetCount?: number;
+  /** Number of preflop raises (0=limped, 1=SRP, 2=3-bet pot, 3+=4-bet+ pot) */
+  preflopRaiseCount?: number;
+  /** Number of postflop bets/raises made by Villain on prior streets */
+  priorStreetAggression?: number;
   isPreflopAggressor?: boolean;
   isInPosition?: boolean;
   playersInPot?: number;
+  isHeadsUp?: boolean;
+  /** Cash-game rake percentage (e.g. 5 for 5%) and cap in BB (e.g. 3) */
+  rakePct?: number;
+  rakeCapBB?: number;
   customOverrides?: Record<string, string>;
   seed?: number;
 }
@@ -147,6 +157,85 @@ function clamp(n: number, min: number, max: number): number {
   return Math.max(min, Math.min(max, n));
 }
 
+/**
+ * Narrows an inferred postflop villain range based on street progression and betting
+ * aggression so equity vs a multi-street betting/raising range isn't overstated.
+ */
+function narrowRangeForPostflopAction(
+  baseRange: RangeMatrix,
+  board: readonly Card[],
+  heroCards: readonly [Card, Card],
+  street: Street,
+  aggressionCount: number,
+  facingRaise: boolean
+): RangeMatrix {
+  if (board.length < 3 || aggressionCount <= 0) return baseRange;
+
+  const deadIds = new Set<number>([heroCards[0].id, heroCards[1].id, ...board.map((c) => c.id)]);
+  const topBoardRank = Math.max(...board.map((c) => c.rank));
+  const isRiver = street === 'river';
+  const isTurn = street === 'turn';
+
+  // Higher intensity = tighter continuation/betting distribution
+  const intensity = Math.min(3, aggressionCount + (facingRaise ? 1 : 0));
+
+  const narrowed: RangeMatrix = {};
+  let keptClasses = 0;
+
+  for (const hc of ALL_169_HANDS) {
+    const baseW = baseRange[hc] ?? 0;
+    if (baseW <= 0) continue;
+
+    const combos = expandHandClassToCombos(hc, deadIds);
+    if (combos.length === 0) continue;
+
+    // Sample representative combo (preferring one matching a board suit if suited)
+    const sample = combos[0];
+    const handEv = evaluateHand([sample[0], sample[1], ...board]);
+    const draws = !isRiver ? analyzeDraws(sample, board) : null;
+
+    let mult = 1.0;
+    if (handEv.category >= HandCategory.TWO_PAIR) {
+      // Strong value always continues / barrels / raises
+      mult = 1.0;
+    } else if (handEv.category === HandCategory.ONE_PAIR) {
+      const pairRank = handEv.kickers[0];
+      if (pairRank >= topBoardRank) {
+        // Overpair or Top Pair
+        mult = facingRaise ? 0.85 : 1.0;
+      } else {
+        // Middle/bottom pair thins out on heavy multi-street aggression
+        mult = intensity >= 3 ? 0.25 : intensity === 2 ? 0.45 : 0.7;
+      }
+    } else if (draws && (draws.hasFlushDraw || draws.hasOESD)) {
+      // Strong draws continue/semi-bluff aggressively on flop/turn
+      mult = isTurn ? 0.8 : 0.9;
+    } else if (draws && draws.hasGutshot) {
+      mult = intensity >= 2 ? 0.4 : 0.65;
+    } else {
+      // Pure air: keep a realistic polarized bluff tail, stronger discount on river/raises
+      mult = isRiver
+        ? facingRaise
+          ? 0.16
+          : intensity >= 2
+          ? 0.22
+          : 0.3
+        : intensity >= 2
+        ? 0.3
+        : 0.45;
+    }
+
+    const nextW = Number((baseW * mult).toFixed(2));
+    if (nextW >= 0.08) {
+      narrowed[hc] = Math.min(1, nextW);
+      keptClasses++;
+    }
+  }
+
+  // Guard against over-narrowing on extreme textures
+  return keptClasses >= 6 ? narrowed : baseRange;
+}
+
 function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: string } {
   if (spot.villainRange && Object.keys(spot.villainRange).length > 0) {
     return {
@@ -158,6 +247,8 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
   const arch = spot.villainArchetype ?? 'GTO-Balanced';
   const vPos = spot.villainPosition ?? (spot.heroPosition === 'BTN' ? 'BB' : 'BTN');
   const facing = spot.facingBetCount ?? (spot.toCall > 0 ? 1 : 0);
+  const pfRaises = spot.preflopRaiseCount ?? 1;
+  const isHU = Boolean(spot.isHeadsUp);
 
   let base: RangeMatrix;
   let label: string;
@@ -169,7 +260,12 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
       );
       label = `${vPos} Defense Range`;
     } else if (facing === 1) {
-      base = getRFIRange(vPos, spot.villainStack / Math.max(0.01, spot.bigBlind), spot.customOverrides);
+      base = getRFIRange(
+        vPos,
+        spot.villainStack / Math.max(0.01, spot.bigBlind),
+        spot.customOverrides,
+        isHU
+      );
       label = `${vPos} Open Range`;
     } else if (facing === 2) {
       base = getFacingOpenRanges(vPos, spot.customOverrides).threeBet;
@@ -179,15 +275,23 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
       label = `${vPos} 4-Bet+ Range`;
     }
   } else {
-    // Postflop inferred range based on aggressor/betting action
-    if (spot.toCall > 0) {
+    // Postflop inferred base range derived from preflop pot type & aggressor
+    if (pfRaises >= 2) {
+      if (spot.isPreflopAggressor === false) {
+        base = getFacingOpenRanges(vPos, spot.customOverrides).threeBet;
+        label = `${vPos} 3-Bet Pot Range`;
+      } else {
+        base = getFacingThreeBetRanges(spot.customOverrides).call;
+        label = `${vPos} 3-Bet Call Range`;
+      }
+    } else if (spot.toCall > 0) {
       if (facing >= 2) {
         base = parseRangeString(
           SANDBOX_RANGE_PRESETS.find((p) => p.id === 'three_bet_polar')!.rangeString
         );
         label = `${vPos} Polarized Raise Range`;
       } else if (spot.isPreflopAggressor === false) {
-        base = getRFIRange(vPos, 100, spot.customOverrides);
+        base = getRFIRange(vPos, 100, spot.customOverrides, isHU);
         label = `${vPos} Aggressor Range`;
       } else {
         base = parseRangeString(
@@ -200,6 +304,22 @@ function inferVillainRange(spot: CoachSpotInput): { range: RangeMatrix; label: s
         SANDBOX_RANGE_PRESETS.find((p) => p.id === 'capped_call')!.rangeString
       );
       label = `${vPos} Continuing Range`;
+    }
+
+    // Narrow range based on prior-street and current-street postflop aggression
+    const postflopAgg = (spot.priorStreetAggression ?? 0) + (spot.toCall > 0 ? 1 : 0);
+    if (postflopAgg > 0) {
+      base = narrowRangeForPostflopAction(
+        base,
+        spot.board,
+        spot.heroCards,
+        spot.street,
+        postflopAgg,
+        facing >= 2
+      );
+      if (postflopAgg >= 2 && !label.includes('Narrowed')) {
+        label = `${label} (Narrowed)`;
+      }
     }
   }
 
@@ -319,6 +439,21 @@ function formatBB(bb: number): string {
   return Math.abs(bb) >= 10 ? bb.toFixed(1) : bb.toFixed(1);
 }
 
+function deriveDeterministicSeed(spot: CoachSpotInput): number {
+  let h = (spot.heroCards[0].id * 131 + spot.heroCards[1].id * 37 + 17) | 0;
+  for (const c of spot.board) {
+    h = Math.imul(h, 31) + c.id;
+  }
+  h = Math.imul(h, 31) + Math.round(spot.pot * 10);
+  h = Math.imul(h, 31) + Math.round(spot.toCall * 10);
+  return h >>> 0;
+}
+
+function adjustEquityMultiway(eq: number, extraPlayers: number): number {
+  if (extraPlayers <= 0) return eq;
+  return clamp(Math.pow(clamp(eq, 0.01, 0.995), 1 + 0.36 * extraPlayers), 0.02, 0.995);
+}
+
 /**
  * Evaluates every legal Hero action at a poker decision point and returns
  * a solver-inspired EV breakdown in Big Blinds (BB), tactical stance,
@@ -344,9 +479,9 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
 
   const { range: villainRange, label: villainRangeLabel } = inferVillainRange(spot);
   const eqRes = calculateEquityVsRange(spot.heroCards, spot.board, villainRange, {
-    maxIterations: spot.street === 'preflop' ? 1400 : 1800,
-    timeBudgetMs: 35,
-    seed: spot.seed,
+    maxIterations: spot.street === 'preflop' ? 3200 : 4000,
+    timeBudgetMs: 70,
+    seed: spot.seed ?? deriveDeterministicSeed(spot),
   });
 
   const equity = eqRes.equity;
@@ -366,7 +501,8 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
   const isIP =
     spot.isInPosition ??
     (['BTN', 'CO'].includes(spot.heroPosition) && spot.villainPosition !== 'BTN');
-  const multiwayDiscount = Math.max(0, (spot.playersInPot ?? 2) - 2) * 0.08;
+  const extraPlayers = Math.max(0, (spot.playersInPot ?? 2) - 2);
+  const multiwayFoldScale = Math.pow(0.76, extraPlayers);
   const skillCategory = classifySkillCategory(spot, equity, draws);
 
   const options: CoachActionOption[] = [];
@@ -387,7 +523,8 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
       isIP,
       profile,
       bluffBonus,
-      multiwayDiscount,
+      extraPlayers,
+      multiwayFoldScale,
     });
   } else {
     buildPostflopOptions({
@@ -412,7 +549,8 @@ export function evaluateSpot(spot: CoachSpotInput): CoachEvaluation {
       profile,
       bluffBonus,
       callBonus,
-      multiwayDiscount,
+      extraPlayers,
+      multiwayFoldScale,
     });
   }
 
@@ -467,7 +605,8 @@ interface PreflopBuildCtx {
   isIP: boolean;
   profile: (typeof BOT_PROFILES)[BotArchetype];
   bluffBonus: number;
-  multiwayDiscount: number;
+  extraPlayers: number;
+  multiwayFoldScale: number;
 }
 
 function buildPreflopOptions(ctx: PreflopBuildCtx) {
@@ -486,13 +625,14 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
     isIP,
     profile,
     bluffBonus,
-    multiwayDiscount,
+    extraPlayers,
+    multiwayFoldScale,
   } = ctx;
 
   const facing = spot.facingBetCount ?? (toCallBB > 0 ? 1 : 0);
   const pos = spot.heroPosition;
   const bucket = normalizePositionBucket(pos);
-  const rfiRange = getRFIRange(pos, effStackBB, spot.customOverrides);
+  const rfiRange = getRFIRange(pos, effStackBB, spot.customOverrides, Boolean(spot.isHeadsUp));
   const facingOpen = getFacingOpenRanges(pos, spot.customOverrides);
   const facing3Bet = getFacingThreeBetRanges(spot.customOverrides);
 
@@ -503,7 +643,8 @@ function buildPreflopOptions(ctx: PreflopBuildCtx) {
   const inCall3Bet = facing3Bet.call[handClass] ?? 0;
 
   const realization = isIP ? 1.04 : 0.91;
-  const effectiveEq = clamp(equity * realization - multiwayDiscount, 0.05, 0.95);
+  const effectiveEq = clamp(adjustEquityMultiway(equity, extraPlayers) * realization, 0.05, 0.95);
+  void multiwayFoldScale;
 
   if (toCallBB > 0) {
     // Fold option
@@ -708,7 +849,8 @@ interface PostflopBuildCtx {
   profile: (typeof BOT_PROFILES)[BotArchetype];
   bluffBonus: number;
   callBonus: number;
-  multiwayDiscount: number;
+  extraPlayers: number;
+  multiwayFoldScale: number;
 }
 
 function buildPostflopOptions(ctx: PostflopBuildCtx) {
@@ -733,7 +875,8 @@ function buildPostflopOptions(ctx: PostflopBuildCtx) {
     profile,
     bluffBonus,
     callBonus,
-    multiwayDiscount,
+    extraPlayers,
+    multiwayFoldScale,
   } = ctx;
 
   const isRiver = spot.street === 'river';
@@ -759,7 +902,7 @@ function buildPostflopOptions(ctx: PostflopBuildCtx) {
       ? clamp(facingBetRatio * (isRiver ? 0.18 : 0.11), 0.04, 0.2) * (1 - Math.max(0, equity - 0.72) * 1.4)
       : 0;
   const adjustedEquity = clamp(equity - betRangeDiscount, 0.01, 0.995);
-  const effEq = clamp(adjustedEquity * realization - multiwayDiscount, 0.01, 0.995);
+  const effEq = clamp(adjustEquityMultiway(adjustedEquity, extraPlayers) * realization, 0.01, 0.995);
 
   if (toCallBB > 0) {
     // 1. Fold
@@ -1007,8 +1150,9 @@ function buildPostflopOptions(ctx: PostflopBuildCtx) {
       texture.wetness === 'dry' ? 0.03 : texture.wetness === 'wet' ? -0.04 : 0;
     const streetFoldAdj = isRiver ? -0.02 : 0.02;
     const foldEq = clamp(
-      gtoFoldEq * 0.94 + textureFoldAdj + streetFoldAdj + profile.foldToBetBias + bluffBonus,
-      0.12,
+      (gtoFoldEq * 0.94 + textureFoldAdj + streetFoldAdj + profile.foldToBetBias + bluffBonus) *
+        multiwayFoldScale,
+      0.08,
       0.72
     );
 
@@ -1184,24 +1328,43 @@ export function gradeDecision(
           ? curr
           : best
       );
-    } else if (chosenGameAction === 'bet' || chosenGameAction === 'raise') {
-      // Fallback to any aggressive action closest in chips
+    } else if (
+      chosenGameAction === 'bet' ||
+      chosenGameAction === 'raise' ||
+      chosenGameAction === 'all_in'
+    ) {
+      // Fallback to any aggressive action closest in chips (or largest for all_in)
       const aggressive = evaluation.options.filter(
         (o) => o.gameAction === 'bet' || o.gameAction === 'raise' || o.gameAction === 'all_in'
       );
       if (aggressive.length > 0) {
-        matched = aggressive.reduce((best, curr) =>
-          Math.abs(curr.amountChips - chosenAmountChips) <
-          Math.abs(best.amountChips - chosenAmountChips)
-            ? curr
-            : best
-        );
+        if (chosenGameAction === 'all_in' && chosenAmountChips <= 0) {
+          matched = aggressive.reduce((best, curr) =>
+            curr.amountChips > best.amountChips ? curr : best
+          );
+        } else {
+          matched = aggressive.reduce((best, curr) =>
+            Math.abs(curr.amountChips - chosenAmountChips) <
+            Math.abs(best.amountChips - chosenAmountChips)
+              ? curr
+              : best
+          );
+        }
+      } else if (chosenGameAction === 'all_in') {
+        // Short-stack all-in call when facing a bet
+        matched = evaluation.options.find((o) => o.gameAction === 'call');
       }
+    } else if (chosenGameAction === 'check') {
+      matched = evaluation.options.find((o) => o.gameAction === 'call');
+    } else if (chosenGameAction === 'call') {
+      matched = evaluation.options.find((o) => o.gameAction === 'check');
     }
   }
 
   if (!matched) {
-    matched = evaluation.options[evaluation.options.length - 1];
+    // Do not unfairly penalize with the absolute worst option when an action kind is absent
+    const midIdx = Math.floor(evaluation.options.length / 2);
+    matched = evaluation.options[midIdx] ?? evaluation.bestAction;
   }
 
   const evLossBB = round2(Math.max(0, evaluation.bestAction.evBB - matched.evBB));

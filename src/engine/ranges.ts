@@ -325,6 +325,17 @@ export function getRangeStats(range: RangeMatrix): { combos: number; pct: number
   };
 }
 
+export const DEFAULT_HU_BTN_RFI =
+  '22+, A2s+, K2s+, Q2s+, J2s+, T2s+, 94s+, 84s+, 74s+, 63s+, 52s+, 43s, A2o+, K2o+, Q5o+, J7o+, T7o+, 97o+, 86o+, 76o, 65o';
+
+function nonEmptyOverride(
+  customOverrides: Record<string, string> | undefined,
+  key: string
+): string | null {
+  const raw = customOverrides?.[key];
+  return typeof raw === 'string' && raw.trim().length > 0 ? raw : null;
+}
+
 /**
  * Returns the baseline RFI range for a position and stack depth, optionally merged
  * with user-configured range string overrides.
@@ -332,15 +343,20 @@ export function getRangeStats(range: RangeMatrix): { combos: number; pct: number
 export function getRFIRange(
   position: Position,
   effectiveStackBB = 100,
-  customOverrides?: Record<string, string>
+  customOverrides?: Record<string, string>,
+  isHeadsUp = false
 ): RangeMatrix {
   const bucket = normalizePositionBucket(position);
   if (bucket === 'BB') {
-    return parseRangeString(DEFAULT_RFI_STRINGS.BTN);
+    return parseRangeString(isHeadsUp ? DEFAULT_HU_BTN_RFI : DEFAULT_RFI_STRINGS.BTN);
   }
   const overrideKey = `rfi_${bucket}`;
-  if (customOverrides && customOverrides[overrideKey]) {
-    return parseRangeString(customOverrides[overrideKey]);
+  const override = nonEmptyOverride(customOverrides, overrideKey);
+  if (override) {
+    return parseRangeString(override);
+  }
+  if (isHeadsUp && (bucket === 'BTN' || bucket === 'SB')) {
+    return parseRangeString(DEFAULT_HU_BTN_RFI);
   }
   if (effectiveStackBB <= 25) {
     return parseRangeString(SHORT_STACK_SHOVE_20BB[bucket]);
@@ -355,9 +371,9 @@ export function getFacingOpenRanges(
   const bucket = normalizePositionBucket(position);
   const key = bucket === 'UTG' ? 'HJ' : bucket;
   const threeBetStr =
-    customOverrides?.[`threeBet_${key}`] ?? DEFAULT_FACING_OPEN_3BET[key];
+    nonEmptyOverride(customOverrides, `threeBet_${key}`) ?? DEFAULT_FACING_OPEN_3BET[key];
   const callStr =
-    customOverrides?.[`call_${key}`] ?? DEFAULT_FACING_OPEN_CALL[key];
+    nonEmptyOverride(customOverrides, `call_${key}`) ?? DEFAULT_FACING_OPEN_CALL[key];
   return {
     threeBet: parseRangeString(threeBetStr),
     call: parseRangeString(callStr),
@@ -368,8 +384,12 @@ export function getFacingThreeBetRanges(
   customOverrides?: Record<string, string>
 ): { fourBet: RangeMatrix; call: RangeMatrix } {
   return {
-    fourBet: parseRangeString(customOverrides?.fourBet ?? DEFAULT_FACING_3BET_4BET),
-    call: parseRangeString(customOverrides?.callThreeBet ?? DEFAULT_FACING_3BET_CALL),
+    fourBet: parseRangeString(
+      nonEmptyOverride(customOverrides, 'fourBet') ?? DEFAULT_FACING_3BET_4BET
+    ),
+    call: parseRangeString(
+      nonEmptyOverride(customOverrides, 'callThreeBet') ?? DEFAULT_FACING_3BET_CALL
+    ),
   };
 }
 

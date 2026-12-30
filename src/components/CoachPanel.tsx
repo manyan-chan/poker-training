@@ -26,8 +26,12 @@ interface CoachPanelProps {
   gradeBadge?: { grade: DecisionGrade; evLossBB: number } | null;
   onSelectAction?: (option: CoachActionOption) => void;
   cfrLoading?: boolean;
+  cfrElapsedMs?: number;
+  cfrIneligibleReason?: string | null;
+  cfrError?: string | null;
   canRunTurnCfr?: boolean;
   onRunTurnCfr?: () => void;
+  onCancelCfr?: () => void;
 }
 
 const STANCE_STYLES: Record<TacticalStance, { bg: string; icon: React.ReactNode }> = {
@@ -44,7 +48,7 @@ const STANCE_STYLES: Record<TacticalStance, { bg: string; icon: React.ReactNode 
     icon: <Target className="h-3.5 w-3.5" />,
   },
   'Disciplined Fold': {
-    bg: 'bg-rose-500/20 text-rose-300 border-rose-400/35',
+    bg: 'bg-rose-500/20 text-rose-300 border-rose-400/40',
     icon: <ShieldAlert className="h-3.5 w-3.5" />,
   },
 };
@@ -65,8 +69,12 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   gradeBadge = null,
   onSelectAction,
   cfrLoading = false,
+  cfrElapsedMs = 0,
+  cfrIneligibleReason = null,
+  cfrError = null,
   canRunTurnCfr = false,
   onRunTurnCfr,
+  onCancelCfr,
 }) => {
   if (!evaluation) {
     return (
@@ -117,20 +125,29 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
         </div>
       </div>
 
-      {/* Engine Provenance Banner (True Discounted-CFR WASM vs Calibrated Heuristic + Deep Turn CFR Trigger) */}
-      <div className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300/15 bg-black/30 px-2.5 py-1.5 text-[11px]">
-        <div className="flex items-center gap-1.5">
+      {/* Engine Provenance Banner (Solver-Approximated CFR vs Heuristic EV + Cancellable Turn Trigger) */}
+      <div
+        aria-live="polite"
+        className="flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-300/15 bg-black/30 px-2.5 py-1.5 text-[11px]"
+      >
+        <div className="flex items-center gap-1.5 min-w-0">
           {cfrLoading ? (
             <>
-              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400" />
-              <span className="font-semibold text-amber-200">
-                Solving Discounted-CFR WASM in worker…
+              <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400 shrink-0" />
+              <span className="font-semibold text-amber-200 truncate">
+                Solving CFR in worker…{' '}
+                {cfrElapsedMs > 0 ? `${(cfrElapsedMs / 1000).toFixed(1)}s` : ''}
               </span>
             </>
           ) : isCfr ? (
             <>
-              <Cpu className="h-3.5 w-3.5 text-emerald-400" />
-              <span className="font-bold text-emerald-300">GTO CFR-WASM</span>
+              <Cpu className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+              <span
+                className="font-bold text-emerald-300"
+                title="Discounted-CFR solved on a compact HU SRP tree with assumed ranges"
+              >
+                Solver-Approximated (CFR)
+              </span>
               <span className="font-mono-num text-[10px] text-emerald-200/70">
                 ({evaluation.exploitabilityPct?.toFixed(2)}% expl
                 {evaluation.solveTimeMs ? ` · ${Math.round(evaluation.solveTimeMs)}ms` : ''})
@@ -138,13 +155,27 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             </>
           ) : (
             <>
-              <Sparkles className="h-3.5 w-3.5 text-amber-400/80" />
-              <span className="font-medium text-emerald-100/80">
-                Calibrated Fast EV Engine
+              <Sparkles className="h-3.5 w-3.5 text-amber-400/80 shrink-0" />
+              <span className="font-medium text-emerald-100/80 truncate">
+                {cfrError
+                  ? cfrError
+                  : cfrIneligibleReason && !cfrIneligibleReason.startsWith('Preflop/Flop')
+                  ? `Heuristic EV · ${cfrIneligibleReason}`
+                  : 'Heuristic EV Engine'}
               </span>
             </>
           )}
         </div>
+
+        {cfrLoading && onCancelCfr && (
+          <button
+            type="button"
+            onClick={onCancelCfr}
+            className="inline-flex items-center gap-1 rounded-lg border border-rose-400/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
+          >
+            Cancel
+          </button>
+        )}
 
         {canRunTurnCfr && !isCfr && !cfrLoading && onRunTurnCfr && (
           <button
@@ -154,7 +185,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
           >
             <Cpu className="h-3 w-3" />
-            Deep Turn CFR (~6s)
+            Run Turn CFR
           </button>
         )}
       </div>

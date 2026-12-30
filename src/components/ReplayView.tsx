@@ -170,6 +170,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
           <button
             id="toggle-blunders-only"
             type="button"
+            aria-pressed={blundersOnly}
             onClick={() => {
               setBlundersOnly((b) => !b);
               setStepIndex(0);
@@ -301,9 +302,16 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
                   {activeDecision.grade}
                 </span>
                 <div>
-                  <div className="text-sm font-bold text-white">
-                    Hand #{activeDecision.handNumber} ·{' '}
-                    <span className="uppercase text-amber-300">{activeDecision.street}</span>
+                  <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-white">
+                    <span>
+                      Hand #{activeDecision.handNumber} ·{' '}
+                      <span className="uppercase text-amber-300">{activeDecision.street}</span>
+                    </span>
+                    <span className="rounded bg-black/45 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200/80 border border-emerald-300/20">
+                      {activeDecision.engineSource === 'cfr-wasm'
+                        ? 'Solver-Approx. CFR'
+                        : 'Heuristic EV'}
+                    </span>
                   </div>
                   <div className="text-xs text-emerald-200/70">
                     Hero ({activeDecision.heroPosition}) vs {activeDecision.villainPosition} (
@@ -315,6 +323,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
+                  aria-label="Previous decision"
                   disabled={safeIdx <= 0}
                   onClick={() => setStepIndex((i) => Math.max(0, i - 1))}
                   className="rounded-lg border border-emerald-200/20 bg-black/40 p-1.5 text-stone-200 hover:border-amber-400 disabled:opacity-35 cursor-pointer"
@@ -326,6 +335,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
                 </span>
                 <button
                   type="button"
+                  aria-label="Next decision"
                   disabled={safeIdx >= filteredDecisions.length - 1}
                   onClick={() =>
                     setStepIndex((i) => Math.min(filteredDecisions.length - 1, i + 1))

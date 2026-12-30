@@ -14,6 +14,7 @@ import {
   TableConfig,
   TableSize,
   resetTableConfig,
+  sanitizeTableConfig,
 } from '../engine/rulesConfig';
 
 interface RulesEditorViewProps {
@@ -50,7 +51,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
   const [savedFlash, setSavedFlash] = useState(false);
 
   const patchConfig = (partial: Partial<TableConfig>) => {
-    onChangeConfig({ ...config, ...partial });
+    onChangeConfig(sanitizeTableConfig({ ...config, ...partial }));
     setSavedFlash(true);
     window.setTimeout(() => setSavedFlash(false), 1200);
   };

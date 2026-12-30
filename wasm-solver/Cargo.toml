@@ -6,10 +6,10 @@ license = "AGPL-3.0-or-later"
 description = "WebAssembly wrapper around b-inary/postflop-solver Discounted-CFR engine for Hold'em Edge"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-postflop-solver = { git = "https://github.com/b-inary/postflop-solver.git", default-features = false }
+postflop-solver = { git = "https://github.com/b-inary/postflop-solver.git", rev = "9d1509fe5077d019825f833eed04b16d342dfda1", default-features = false }
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
 

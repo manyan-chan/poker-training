@@ -6,8 +6,9 @@
   "type": "module",
   "scripts": {
     "dev": "vite",
+    "typecheck": "tsc -b",
     "build": "tsc -b && vite build",
-    "build:wasm": "RUSTFLAGS='--cap-lints warn' cargo build --release --target wasm32-unknown-unknown --manifest-path wasm-solver/Cargo.toml && mkdir -p public/solver && cp wasm-solver/target/wasm32-unknown-unknown/release/postflop_wasm.wasm public/solver/postflop_wasm.wasm",
+    "build:wasm": "RUSTFLAGS='--cap-lints warn' cargo build --release --target wasm32-unknown-unknown --manifest-path wasm-solver/Cargo.toml --locked && mkdir -p public/solver && cp wasm-solver/target/wasm32-unknown-unknown/release/postflop_wasm.wasm public/solver/postflop_wasm.wasm",
     "preview": "vite preview",
     "test": "vitest run",
     "test:watch": "vitest"

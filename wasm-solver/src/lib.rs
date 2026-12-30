@@ -111,6 +111,16 @@ fn solve_internal(req: SolveRequest) -> SolveResponse {
         return err_response("WASM CFR solver supports river and turn streets only", &req.street);
     }
 
+    if !req.flop.is_ascii() || req.flop.len() != 6 {
+        return err_response("Invalid flop: expected 6 ASCII characters (e.g. AdJh7h)", &req.street);
+    }
+    if !req.turn.is_ascii() || req.turn.len() != 2 {
+        return err_response("Invalid turn: expected 2 ASCII characters (e.g. 3c)", &req.street);
+    }
+    if !req.hero_hand.is_ascii() || req.hero_hand.len() != 4 {
+        return err_response("Invalid hero hand: expected 4 ASCII characters (e.g. Ah9c)", &req.street);
+    }
+
     let flop = match flop_from_str(&req.flop) {
         Ok(f) => f,
         Err(e) => return err_response(format!("Invalid flop: {e}"), &req.street),
@@ -120,17 +130,17 @@ fn solve_internal(req: SolveRequest) -> SolveResponse {
         Err(e) => return err_response(format!("Invalid turn: {e}"), &req.street),
     };
     let river = if is_river {
-        match req.river.as_deref().map(card_from_str) {
-            Some(Ok(c)) => c,
+        match req.river.as_deref() {
+            Some(r) if r.is_ascii() && r.len() == 2 => match card_from_str(r) {
+                Ok(c) => c,
+                Err(e) => return err_response(format!("Invalid river card: {e}"), &req.street),
+            },
             _ => return err_response("Invalid or missing river card", &req.street),
         }
     } else {
         NOT_DEALT
     };
 
-    if req.hero_hand.len() < 4 {
-        return err_response("Invalid hero hand", &req.street);
-    }
     let hero_c1 = match card_from_str(&req.hero_hand[0..2]) {
         Ok(c) => c,
         Err(e) => return err_response(format!("Invalid hero card 1: {e}"), &req.street),
@@ -139,15 +149,44 @@ fn solve_internal(req: SolveRequest) -> SolveResponse {
         Ok(c) => c,
         Err(e) => return err_response(format!("Invalid hero card 2: {e}"), &req.street),
     };
+    if hero_c1 == hero_c2 {
+        return err_response("Invalid hero hand: duplicate cards", &req.street);
+    }
 
-    let mut oop_range: Range = req
-        .oop_range
-        .parse()
-        .unwrap_or_else(|_| "22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,A8o+,KTo+,QJo".parse().unwrap());
-    let mut ip_range: Range = req
-        .ip_range
-        .parse()
-        .unwrap_or_else(|_| "22+,A2s+,K6s+,Q8s+,J8s+,T8s+,97s+,87s,76s,A8o+,KTo+,QJo".parse().unwrap());
+    // Verify no card collisions across hero hand and board
+    let mut seen_cards = vec![hero_c1, hero_c2, flop[0], flop[1], flop[2], turn];
+    if is_river {
+        seen_cards.push(river);
+    }
+    seen_cards.sort_unstable();
+    let before_dedup = seen_cards.len();
+    seen_cards.dedup();
+    if seen_cards.len() != before_dedup {
+        return err_response("Duplicate card across hero hand and board", &req.street);
+    }
+
+    if req.oop_range.trim().is_empty() {
+        return err_response("OOP range must not be empty", &req.street);
+    }
+    if req.ip_range.trim().is_empty() {
+        return err_response("IP range must not be empty", &req.street);
+    }
+
+    let mut oop_range: Range = match req.oop_range.parse() {
+        Ok(r) => r,
+        Err(e) => return err_response(format!("Invalid OOP range: {e}"), &req.street),
+    };
+    let mut ip_range: Range = match req.ip_range.parse() {
+        Ok(r) => r,
+        Err(e) => return err_response(format!("Invalid IP range: {e}"), &req.street),
+    };
+
+    if oop_range.is_empty() {
+        return err_response("Parsed OOP range is empty", &req.street);
+    }
+    if ip_range.is_empty() {
+        return err_response("Parsed IP range is empty", &req.street);
+    }
 
     // Guarantee Hero's concrete 2-card hand is always included with non-zero weight
     if req.hero_is_ip {
@@ -158,11 +197,20 @@ fn solve_internal(req: SolveRequest) -> SolveResponse {
         oop_range.set_weight_by_cards(hero_c1, hero_c2, 1.0);
     }
 
-    // Ensure opponent range isn't completely empty
-    if req.hero_is_ip && oop_range.is_empty() {
-        oop_range = "22+,A2s+,K7s+,Q9s+,J9s+,T9s,98s,A9o+,KTo+,QJo".parse().unwrap();
-    } else if !req.hero_is_ip && ip_range.is_empty() {
-        ip_range = "22+,A2s+,K7s+,Q9s+,J9s+,T9s,98s,A9o+,KTo+,QJo".parse().unwrap();
+    if req.starting_pot_tenths <= 0 {
+        return err_response("startingPotTenths must be positive", &req.street);
+    }
+    if req.effective_stack_tenths <= 0 {
+        return err_response("effectiveStackTenths must be positive", &req.street);
+    }
+    if req.facing_bet_tenths < 0 {
+        return err_response("facingBetTenths must be non-negative", &req.street);
+    }
+
+    let rake_rate = req.rake_rate.unwrap_or(0.0);
+    let rake_cap = req.rake_cap_tenths.unwrap_or(0.0);
+    if !rake_rate.is_finite() || !rake_cap.is_finite() {
+        return err_response("Rake parameters must be finite", &req.street);
     }
 
     let starting_pot = req.starting_pot_tenths.max(10);
@@ -178,7 +226,7 @@ fn solve_internal(req: SolveRequest) -> SolveResponse {
     if req.facing_bet_tenths > 0 {
         let exact_pct = ((req.facing_bet_tenths as f32 / starting_pot as f32) * 100.0)
             .round()
-            .clamp(15.0, 200.0) as i32;
+            .clamp(10.0, 300.0) as i32;
         let tok = format!("{exact_pct}%");
         if !bet_pct_list.contains(&tok) {
             // Keep turn tree compact (replace closest size if needed)
@@ -201,8 +249,8 @@ fn solve_internal(req: SolveRequest) -> SolveResponse {
         initial_state: if is_river { BoardState::River } else { BoardState::Turn },
         starting_pot,
         effective_stack,
-        rake_rate: req.rake_rate.unwrap_or(0.0).clamp(0.0, 0.15) as f64,
-        rake_cap: req.rake_cap_tenths.unwrap_or(0.0).max(0.0) as f64,
+        rake_rate: rake_rate.clamp(0.0, 0.15) as f64,
+        rake_cap: rake_cap.max(0.0) as f64,
         flop_bet_sizes: [primary_sizes.clone(), primary_sizes.clone()],
         turn_bet_sizes: [primary_sizes.clone(), primary_sizes.clone()],
         river_bet_sizes: if is_river {
@@ -245,10 +293,12 @@ fn solve_internal(req: SolveRequest) -> SolveResponse {
 
     let max_iters = req
         .max_iterations
-        .unwrap_or(if is_river { 260 } else { 100 });
+        .unwrap_or(if is_river { 260 } else { 55 })
+        .clamp(1, if is_river { 400 } else { 75 });
     let target_pct = req
         .target_exploitability_pct
-        .unwrap_or(if is_river { 0.3 } else { 0.6 })
+        .unwrap_or(if is_river { 0.3 } else { 1.0 })
+        .clamp(0.05, 10.0)
         / 100.0;
     let target_expl = starting_pot as f32 * target_pct;
 
@@ -368,4 +418,129 @@ pub extern "C" fn solve_spot(ptr: *const u8, len: usize) -> i32 {
     };
     let resp = solve_internal(req);
     store_response(&resp)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn base_river_req() -> SolveRequest {
+        SolveRequest {
+            street: "river".to_string(),
+            oop_range: "TT-22,AQs-A2s,KQs-K9s,QJs-Q9s,JTs,T9s,AQo-A9o,KQo".to_string(),
+            ip_range: "AA-22,AKs-A2s,KQs-K8s,QJs-Q9s,JTs,T9s,98s,AKo-A9o,KQo".to_string(),
+            flop: "AdJh7h".to_string(),
+            turn: "3c".to_string(),
+            river: Some("2h".to_string()),
+            starting_pot_tenths: 180,
+            effective_stack_tenths: 600,
+            hero_is_ip: false,
+            hero_hand: "Ah9c".to_string(),
+            facing_bet_tenths: 120,
+            rake_rate: Some(0.05),
+            rake_cap_tenths: Some(30.0),
+            max_iterations: Some(120),
+            target_exploitability_pct: Some(0.5),
+        }
+    }
+
+    #[test]
+    fn rejects_invalid_utf8_and_short_hero_hand_without_panicking() {
+        let mut req_utf8 = base_river_req();
+        req_utf8.hero_hand = "A\u{00e9}Qh".to_string();
+        let resp_utf8 = solve_internal(req_utf8);
+        assert!(!resp_utf8.ok);
+        assert!(resp_utf8.error.is_some());
+
+        let mut req_short = base_river_req();
+        req_short.hero_hand = "Ah".to_string();
+        let resp_short = solve_internal(req_short);
+        assert!(!resp_short.ok);
+        assert!(resp_short.error.is_some());
+    }
+
+    #[test]
+    fn rejects_unparseable_and_empty_ranges() {
+        let mut req_bad_oop = base_river_req();
+        req_bad_oop.oop_range = "garbage!!".to_string();
+        let resp_oop = solve_internal(req_bad_oop);
+        assert!(!resp_oop.ok);
+        assert!(resp_oop.error.unwrap_or_default().contains("Invalid OOP range"));
+
+        let mut req_empty_ip = base_river_req();
+        req_empty_ip.ip_range = "   ".to_string();
+        let resp_ip = solve_internal(req_empty_ip);
+        assert!(!resp_ip.ok);
+    }
+
+    #[test]
+    fn aligns_facing_bet_node_for_both_oop_and_ip() {
+        let resp_oop = solve_internal(base_river_req());
+        assert!(resp_oop.ok, "OOP solve failed: {:?}", resp_oop.error);
+        assert!(resp_oop.actions.iter().any(|a| a.kind == "fold"));
+        assert!(resp_oop.actions.iter().any(|a| a.kind == "call"));
+
+        let mut req_ip = base_river_req();
+        req_ip.hero_is_ip = true;
+        let resp_ip = solve_internal(req_ip);
+        assert!(resp_ip.ok, "IP solve failed: {:?}", resp_ip.error);
+        assert!(resp_ip.actions.iter().any(|a| a.kind == "fold"));
+        assert!(resp_ip.actions.iter().any(|a| a.kind == "call"));
+    }
+
+    #[test]
+    fn alloc_dealloc_and_ffi_roundtrip() {
+        let payload = br#"{"street":"river","oopRange":"AA,KK,QQ","ipRange":"AA,KK,QQ","flop":"2c3d4s","turn":"5h","river":"9c","startingPotTenths":100,"effectiveStackTenths":300,"heroIsIp":false,"heroHand":"AsAh","facingBetTenths":0,"maxIterations":60}"#;
+        let ptr = alloc(payload.len());
+        assert!(!ptr.is_null());
+        unsafe {
+            std::ptr::copy_nonoverlapping(payload.as_ptr(), ptr, payload.len());
+        }
+        let out_len = solve_spot(ptr, payload.len());
+        dealloc(ptr, payload.len());
+        assert!(out_len > 0);
+        let res_ptr = get_result_ptr();
+        let res_len = get_result_len();
+        assert_eq!(out_len as usize, res_len);
+        let bytes = unsafe { std::slice::from_raw_parts(res_ptr, res_len) };
+        let val: serde_json::Value = serde_json::from_slice(bytes).unwrap();
+        assert_eq!(val["ok"], true);
+    }
+
+    #[test]
+    fn ev_sign_conventions_for_fold_call_and_raise() {
+        // Nut flush facing river bet: raise/call >> fold (~0)
+        let mut nut_req = base_river_req();
+        nut_req.hero_hand = "AhKh".to_string();
+        nut_req.rake_rate = Some(0.0);
+        nut_req.rake_cap_tenths = Some(0.0);
+        let nut_resp = solve_internal(nut_req);
+        assert!(nut_resp.ok);
+        let fold_ev = nut_resp.actions.iter().find(|a| a.kind == "fold").unwrap().ev_bb;
+        let call_ev = nut_resp.actions.iter().find(|a| a.kind == "call").unwrap().ev_bb;
+        let raise_ev = nut_resp
+            .actions
+            .iter()
+            .filter(|a| a.kind == "raise" || a.kind == "all_in")
+            .map(|a| a.ev_bb)
+            .fold(f32::NEG_INFINITY, f32::max);
+        assert!((fold_ev).abs() < 0.05);
+        assert!(call_ev > fold_ev + 5.0);
+        assert!(raise_ev >= call_ev - 0.5);
+
+        // Air hand (6c5d on As Ks Qh 9d 3s) facing bet: fold (~0) > call
+        let mut air_req = base_river_req();
+        air_req.flop = "AsKsQh".to_string();
+        air_req.turn = "9d".to_string();
+        air_req.river = Some("3s".to_string());
+        air_req.hero_hand = "6c5d".to_string();
+        air_req.rake_rate = Some(0.0);
+        air_req.rake_cap_tenths = Some(0.0);
+        let air_resp = solve_internal(air_req);
+        assert!(air_resp.ok);
+        let air_fold = air_resp.actions.iter().find(|a| a.kind == "fold").unwrap().ev_bb;
+        let air_call = air_resp.actions.iter().find(|a| a.kind == "call").unwrap().ev_bb;
+        assert!((air_fold).abs() < 0.05);
+        assert!(air_fold > air_call);
+    }
 }

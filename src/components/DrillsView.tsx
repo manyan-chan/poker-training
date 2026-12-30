@@ -65,13 +65,22 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
     return generateProceduralDrill(trackForProc, procSeed);
   }, [mode, curatedList, curatedIdx, selectedTrack, procSeed]);
 
+  // Only upgrade with solver-approximated CFR AFTER the user answers so buttons never shift mid-tap
+  // and grading stays 100% deterministic against the frozen drill evaluation.
   const {
     evaluation: hybridDrillEval,
     cfrLoading,
+    cfrElapsedMs,
+    cfrIneligibleReason,
+    cfrError,
     canRunTurnCfr,
     runTurnCfr,
-  } = useHybridCoach(activeDrill.spot, activeDrill.evaluation, true);
-  const activeEval = hybridDrillEval ?? activeDrill.evaluation;
+    cancelCfr,
+  } = useHybridCoach(activeDrill.spot, activeDrill.evaluation, Boolean(answerResult));
+
+  // Frozen options & grading source for the current drill
+  const frozenEval = activeDrill.evaluation;
+  const panelEval = answerResult ? (hybridDrillEval ?? frozenEval) : frozenEval;
 
   // Display options in natural poker action order (Fold -> Check/Call -> Bet/Raise -> All-In) so answer isn't spoiled by EV sort!
   const displayOptions = useMemo(() => {
@@ -85,15 +94,15 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
       raise: 6,
       all_in: 7,
     };
-    return [...activeEval.options].sort(
+    return [...frozenEval.options].sort(
       (a, b) => (order[a.id] ?? 9) - (order[b.id] ?? 9)
     );
-  }, [activeEval]);
+  }, [frozenEval]);
 
   const handleChooseOption = (opt: CoachActionOption) => {
     if (answerResult) return;
     const gradeRes = gradeDecision(
-      activeEval,
+      frozenEval,
       opt.gameAction,
       opt.amountChips,
       opt.id
@@ -220,6 +229,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
           {stats.totalAttempts > 0 && (
             <button
               type="button"
+              aria-label="Reset drill stats"
               title="Reset drill stats"
               onClick={() => setStats(resetDrillStats())}
               className="rounded-lg p-1.5 text-stone-400 hover:bg-black/35 hover:text-white cursor-pointer"
@@ -353,7 +363,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                   {activeDrill.spot.toCall > 0 && (
                     <span className="font-mono-num text-[11px] text-amber-300">
                       Facing {activeDrill.spot.toCall.toFixed(1)} BB (Pot Odds{' '}
-                      {activeEval.potOddsPct.toFixed(1)}%)
+                      {frozenEval.potOddsPct.toFixed(1)}%)
                     </span>
                   )}
                 </div>
@@ -394,7 +404,10 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
 
               {/* Immediate Grade & Key Takeaway Reveal */}
               {answerResult && (
-                <div className="animate-badge-pop flex flex-col gap-3 rounded-2xl border border-amber-400/35 bg-[#061812]/90 p-4">
+                <div
+                  aria-live="polite"
+                  className="animate-badge-pop flex flex-col gap-3 rounded-2xl border border-amber-400/35 bg-[#061812]/90 p-4"
+                >
                   <div className="flex flex-wrap items-center justify-between gap-2">
                     <div className="flex items-center gap-2.5">
                       <span
@@ -407,10 +420,10 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                       <div>
                         <div className="text-sm font-bold text-white">
                           {answerResult.gradeRes.grade === 'S'
-                            ? 'Solver-Optimal Line!'
+                            ? 'Optimal EV Line!'
                             : answerResult.gradeRes.grade === 'A'
                             ? 'Strong Play — Minimal EV Leak'
-                            : `Suboptimal — Best was ${activeEval.bestAction.label}`}
+                            : `Suboptimal — Best was ${frozenEval.bestAction.label}`}
                         </div>
                         <div className="font-mono-num text-xs text-emerald-200/75">
                           Your EV: {answerResult.gradeRes.chosenEVBB >= 0 ? '+' : ''}
@@ -450,7 +463,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
         <div className="flex flex-col gap-3">
           {answerResult ? (
             <CoachPanel
-              evaluation={activeEval}
+              evaluation={panelEval}
               title="Drill EV Breakdown"
               chosenOptionId={answerResult.option.id}
               gradeBadge={{
@@ -458,8 +471,12 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                 evLossBB: answerResult.gradeRes.evLossBB,
               }}
               cfrLoading={cfrLoading}
+              cfrElapsedMs={cfrElapsedMs}
+              cfrIneligibleReason={cfrIneligibleReason}
+              cfrError={cfrError}
               canRunTurnCfr={canRunTurnCfr}
               onRunTurnCfr={runTurnCfr}
+              onCancelCfr={cancelCfr}
             />
           ) : (
             <div className="panel-jade flex flex-col gap-3 rounded-2xl p-5 text-center">

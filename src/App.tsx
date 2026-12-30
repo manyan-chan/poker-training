@@ -131,12 +131,13 @@ export default function App() {
 
           {/* Mobile Status Pill (tabs live in thumb-friendly bottom bar below <md) */}
           <span className="md:hidden rounded-full border border-emerald-400/25 bg-emerald-950/70 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-200">
-            GTO Solver · On-Device
+            CFR-WASM · On-Device
           </span>
 
           {/* Desktop & Landscape 5-Tab Navigation Bar (>= md, fits cleanly inside 844px!) */}
           <nav
             aria-label="Primary Navigation"
+            role="tablist"
             className="hidden md:flex items-center gap-1"
           >
             {TABS.map((tab) => {
@@ -146,6 +147,9 @@ export default function App() {
                   key={tab.id}
                   id={`nav-tab-${tab.id}`}
                   type="button"
+                  role="tab"
+                  aria-selected={isActive}
+                  aria-current={isActive ? 'page' : undefined}
                   onClick={() => setActiveTab(tab.id)}
                   className={`relative inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer lg:px-3.5 ${
                     isActive
@@ -205,9 +209,33 @@ export default function App() {
         )}
       </main>
 
+      {/* AGPL-3.0 §13 Source & Attribution Footer */}
+      <footer className="landscape-compact-hide mb-[62px] border-t border-emerald-200/10 bg-[#040d0a]/90 px-4 py-2.5 text-center text-[11px] text-emerald-200/55 md:mb-0">
+        <span>Hold&apos;em Edge · AGPL-3.0-or-later · 100% Client-Side</span>
+        <span className="mx-1.5 text-emerald-200/30">·</span>
+        <a
+          href="https://github.com/manyan-chan/poker-training"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="font-semibold text-emerald-300/85 underline decoration-emerald-400/40 underline-offset-2 hover:text-amber-300"
+        >
+          Source &amp; WASM Build Instructions
+        </a>
+        <span className="mx-1.5 text-emerald-200/30">·</span>
+        <a
+          href="https://github.com/manyan-chan/poker-training/blob/main/THIRD_PARTY_LICENSES.md"
+          target="_blank"
+          rel="noopener noreferrer"
+          className="text-emerald-200/75 underline decoration-emerald-400/30 underline-offset-2 hover:text-amber-300"
+        >
+          Third-Party Licenses
+        </a>
+      </footer>
+
       {/* Native iPhone-Style Fixed Bottom 5-Tab Navigation Bar (< md) */}
       <nav
         aria-label="Mobile Navigation"
+        role="tablist"
         className="safe-bottom fixed inset-x-0 bottom-0 z-50 grid grid-cols-5 border-t border-emerald-200/15 bg-[#061611]/96 backdrop-blur-lg md:hidden"
       >
         {TABS.map((tab) => {
@@ -217,6 +245,9 @@ export default function App() {
               key={tab.id}
               id={`mobile-nav-tab-${tab.id}`}
               type="button"
+              role="tab"
+              aria-selected={isActive}
+              aria-current={isActive ? 'page' : undefined}
               onClick={() => setActiveTab(tab.id)}
               className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-semibold transition-colors cursor-pointer ${
                 isActive ? 'text-amber-300' : 'text-emerald-100/65 hover:text-white'

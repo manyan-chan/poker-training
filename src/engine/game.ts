@@ -101,6 +101,7 @@ export interface HeroDecisionRecord {
   heroActionLabel: string;
   heroAmountBB: number;
   evaluation: CoachEvaluation;
+  engineSource: 'heuristic-ts' | 'cfr-wasm';
   evLossBB: number;
   grade: DecisionGrade;
   skillCategory: SkillCategory;
@@ -141,6 +142,8 @@ export interface TableState {
   config: TableConfig;
   dealerIndex: number;
   street: Street | 'showdown';
+  /** True only when a real flop street was entered with active postflop play ("no flop, no drop") */
+  flopDealt: boolean;
   deck: Card[];
   board: Card[];
   pot: number;
@@ -227,6 +230,7 @@ export function createInitialTableState(
       config,
       dealerIndex: config.tableSize - 1, // First hand rotates dealer to seat 0 (Hero BTN) or seat 1
       street: 'preflop',
+      flopDealt: false,
       deck: [],
       board: [],
       pot: 0,
@@ -270,7 +274,7 @@ export function startNewHand(prev: TableState, seedOverride?: number): TableStat
   // Assign positions clockwise from dealerIndex
   const players: PlayerSeat[] = prev.players.map((p, idx) => {
     const relPos = (idx - dealerIndex + n) % n;
-    // Auto-rebuy busted or low stacks (< 10BB) so training flow never deadlocks
+    // Auto-rebuy busted or low stacks (< 5 BB) so training flow never deadlocks
     const toppedStack = p.stack < config.bigBlind * 5 ? startChips : roundChips(p.stack);
     return {
       ...p,
@@ -349,6 +353,7 @@ export function startNewHand(prev: TableState, seedOverride?: number): TableStat
     config,
     dealerIndex,
     street: 'preflop',
+    flopDealt: false,
     deck: remainingDeck,
     board: [],
     pot,
@@ -487,6 +492,15 @@ export function buildCoachSpotInputFromTable(state: TableState): import('./coach
   const facingBetCount =
     state.street === 'preflop' ? state.preflopRaiseCount : state.streetBetCount;
 
+  // Count villain postflop bets/raises on prior streets for range narrowing
+  const priorStreetAggression = state.actionLog.filter(
+    (entry) =>
+      entry.seatIndex === villain!.seatIndex &&
+      entry.street !== 'preflop' &&
+      entry.street !== state.street &&
+      (entry.action === 'bet' || entry.action === 'raise' || entry.action === 'all_in')
+  ).length;
+
   return {
     street: state.street,
     heroCards: hero.holeCards,
@@ -502,9 +516,14 @@ export function buildCoachSpotInputFromTable(state: TableState): import('./coach
     minRaiseTo: legal.minBetOrRaiseTo,
     heroCurrentBet: hero.currentBet,
     facingBetCount,
+    preflopRaiseCount: state.preflopRaiseCount,
+    priorStreetAggression,
     isPreflopAggressor: state.preflopAggressorIndex === hero.seatIndex,
     isInPosition,
     playersInPot: contenders.length + 1,
+    isHeadsUp: state.config.tableSize === 2,
+    rakePct: state.config.gameFormat === 'cash' ? state.config.rakePct : 0,
+    rakeCapBB: state.config.gameFormat === 'cash' ? state.config.rakeCapBB : 0,
     customOverrides: state.config.customRangeStrings,
     seed: (state.rngSeed + state.handNumber * 31 + state.actionLog.length * 7) >>> 0,
   };
@@ -521,7 +540,7 @@ export function buildCoachSpotFromTable(state: TableState): CoachEvaluation | nu
 
 /**
  * Applies a player action (Hero or Bot), validates legal betting bounds,
- * logs Hero decision with EV coaching grade, and advances streets or settles showdown.
+ * logs Hero decision with deterministic EV coaching grade, and advances streets or settles showdown.
  */
 export function applyPlayerAction(
   prevState: TableState,
@@ -568,11 +587,18 @@ export function applyPlayerAction(
   if (finalAction === 'raise' && !legal.canRaise) {
     finalAction = legal.canBet ? 'bet' : legal.canCall ? 'call' : 'check';
   }
+  if (finalAction === 'all_in' && !legal.canAllIn) {
+    finalAction = legal.canCall ? 'call' : legal.canCheck ? 'check' : 'fold';
+  }
 
-  // Record Hero decision with Coach evaluation BEFORE mutating pot/bets
+  // Record Hero decision with deterministic heuristic Coach evaluation BEFORE mutating pot/bets
+  // (never lets async CFR arrival timing or Blind Mode flip decision grades)
   let heroEvalSnapshot: CoachEvaluation | null = null;
   if (p.isHero && p.holeCards) {
-    heroEvalSnapshot = precomputedEval ?? buildCoachSpotFromTable(prevState);
+    heroEvalSnapshot =
+      precomputedEval && precomputedEval.engineSource === 'heuristic-ts'
+        ? precomputedEval
+        : buildCoachSpotFromTable(prevState);
   }
 
   let logAmount = 0;
@@ -635,11 +661,13 @@ export function applyPlayerAction(
       }
       logAmount = p.currentBet;
 
-      const raiseDelta = roundChips(p.currentBet - prevCurrentBet);
+      // Track cumulative increase since lastFullRaiseBet so consecutive short all-ins
+      // that sum to at least a full raise properly reopen betting action.
+      const cumulativeRaiseDelta = roundChips(p.currentBet - state.lastFullRaiseBet);
       if (p.currentBet > state.currentBet) {
         state.currentBet = p.currentBet;
-        if (raiseDelta >= state.lastFullRaiseSize - 0.001) {
-          state.lastFullRaiseSize = Math.max(bb, raiseDelta);
+        if (cumulativeRaiseDelta >= state.lastFullRaiseSize - 0.001) {
+          state.lastFullRaiseSize = Math.max(bb, cumulativeRaiseDelta);
           state.lastFullRaiseBet = p.currentBet;
         }
         state.streetBetCount += 1;
@@ -714,6 +742,7 @@ export function applyPlayerAction(
       heroActionLabel: actionLabel,
       heroAmountBB: roundChips(logAmount / bb),
       evaluation: heroEvalSnapshot,
+      engineSource: heroEvalSnapshot.engineSource,
       evLossBB: gradeRes.evLossBB,
       grade: gradeRes.grade,
       skillCategory: gradeRes.skillCategory,
@@ -751,11 +780,19 @@ function advanceStreet(state: TableState): TableState {
   state.lastFullRaiseBet = 0;
   state.streetBetCount = 0;
 
+  // If fewer than 2 non-folded players have chips left (e.g. preflop all-in & call),
+  // run out remaining board cards directly without marking flopDealt if we never entered flop play.
+  const nonAllInContenders = state.players.filter((p) => !p.folded && !p.allIn);
+  if (nonAllInContenders.length <= 1) {
+    return runOutToShowdown(state);
+  }
+
   // Deal community cards for the next street
   if (state.street === 'preflop') {
     state.board = [...state.board, state.deck[0], state.deck[1], state.deck[2]];
     state.deck = state.deck.slice(3);
     state.street = 'flop';
+    state.flopDealt = true;
   } else if (state.street === 'flop') {
     state.board = [...state.board, state.deck[0]];
     state.deck = state.deck.slice(1);
@@ -766,12 +803,6 @@ function advanceStreet(state: TableState): TableState {
     state.street = 'river';
   } else {
     return settleShowdown(state);
-  }
-
-  // If fewer than 2 non-folded players have chips left, run out remaining streets automatically
-  const nonAllInContenders = state.players.filter((p) => !p.folded && !p.allIn);
-  if (nonAllInContenders.length <= 1) {
-    return runOutToShowdown(state);
   }
 
   // Postflop first-to-act: first active player clockwise from dealer button
@@ -847,23 +878,39 @@ function finalizeHUDCounters(state: TableState) {
 function settleUncontestedPot(state: TableState, winnerSeatIdx: number): TableState {
   finalizeHUDCounters(state);
   const winner = state.players[winnerSeatIdx];
-  // "No flop, no drop" — only rake if a flop was dealt in cash game
+
+  // Refund any uncalled bet excess to the winner BEFORE computing rake
+  const maxOtherCommitted = state.players.reduce(
+    (max, p) => (p.seatIndex === winnerSeatIdx ? max : Math.max(max, p.totalCommitted)),
+    0
+  );
+  const uncalledExcess = roundChips(
+    Math.min(state.pot, Math.max(0, winner.totalCommitted - maxOtherCommitted))
+  );
+  const contestedPot = roundChips(Math.max(0, state.pot - uncalledExcess));
+
+  if (uncalledExcess > 0) {
+    winner.stack = roundChips(winner.stack + uncalledExcess);
+  }
+
+  // "No flop, no drop" — only rake contested pots when a real flop street was dealt
   const rake =
     state.config.gameFormat === 'cash' &&
-    state.board.length >= 3 &&
-    state.config.rakePct > 0
+    state.flopDealt &&
+    state.config.rakePct > 0 &&
+    contestedPot > 0
       ? roundChips(
           Math.min(
-            state.pot * (state.config.rakePct / 100),
+            contestedPot * (state.config.rakePct / 100),
             state.config.rakeCapBB * state.config.bigBlind
           )
         )
       : 0;
-  const award = roundChips(state.pot - rake);
+  const award = roundChips(contestedPot - rake);
   winner.stack = roundChips(winner.stack + award);
 
   state.rakeCollected = rake;
-  state.sidePots = [{ amount: state.pot, eligibleSeatIndices: [winnerSeatIdx] }];
+  state.sidePots = [{ amount: contestedPot, eligibleSeatIndices: [winnerSeatIdx] }];
   state.payouts = [
     {
       seatIndex: winnerSeatIdx,
@@ -895,15 +942,28 @@ function settleShowdown(state: TableState): TableState {
     }
   }
 
-  // Compute total rake once on total pot (cash game with flop seen)
-  const totalPot = roundChips(sidePots.reduce((s, sp) => s + sp.amount, 0));
+  // Separate uncalled single-eligible excess slices from contested side pots.
+  // Refund uncalled slices directly with zero rake before computing rake on contested pots.
+  const contestedPots: SidePot[] = [];
+  for (const sp of sidePots) {
+    if (sp.eligibleSeatIndices.length === 1) {
+      const idx = sp.eligibleSeatIndices[0];
+      state.players[idx].stack = roundChips(state.players[idx].stack + sp.amount);
+    } else if (sp.eligibleSeatIndices.length >= 2) {
+      contestedPots.push(sp);
+    }
+  }
+
+  // Compute total rake once on contested pots only ("no flop, no drop" via flopDealt flag)
+  const contestedTotalPot = roundChips(contestedPots.reduce((s, sp) => s + sp.amount, 0));
   const totalRake =
     state.config.gameFormat === 'cash' &&
-    state.board.length >= 3 &&
-    state.config.rakePct > 0
+    state.flopDealt &&
+    state.config.rakePct > 0 &&
+    contestedTotalPot > 0
       ? roundChips(
           Math.min(
-            totalPot * (state.config.rakePct / 100),
+            contestedTotalPot * (state.config.rakePct / 100),
             state.config.rakeCapBB * state.config.bigBlind
           )
         )
@@ -913,19 +973,12 @@ function settleShowdown(state: TableState): TableState {
   const winningsBySeat = new Map<number, number>();
   const n = state.players.length;
 
-  for (const sp of sidePots) {
-    // Deduct rake proportionally from pots (starting from main pot)
+  for (const sp of contestedPots) {
+    // Deduct rake from contested pots (starting from main pot)
     const potRake = roundChips(Math.min(remainingRake, sp.amount));
     remainingRake = roundChips(remainingRake - potRake);
     const distributable = roundChips(sp.amount - potRake);
     if (distributable <= 0) continue;
-
-    // If only one eligible player (e.g., uncalled overbet slice), refund them directly
-    if (sp.eligibleSeatIndices.length === 1) {
-      const idx = sp.eligibleSeatIndices[0];
-      winningsBySeat.set(idx, roundChips((winningsBySeat.get(idx) ?? 0) + distributable));
-      continue;
-    }
 
     let bestScore = -1;
     let winners: number[] = [];
@@ -994,7 +1047,7 @@ export function decideBotAction(
   const bot = state.players[seatIndex];
   const legal = getLegalActions(state, seatIndex);
   const arch: BotArchetype = bot.archetype === 'Hero' ? 'GTO-Balanced' : bot.archetype;
-  const profile = BOT_PROFILES[arch];
+  const profile = BOT_PROFILES[arch] ?? BOT_PROFILES['GTO-Balanced'];
   const rng = new SeededRNG(
     (state.rngSeed + state.handNumber * 997 + state.actionLog.length * 53 + seatIndex * 13) >>> 0
   );
@@ -1009,7 +1062,12 @@ export function decideBotAction(
   if (state.street === 'preflop') {
     const hc = handClassFromCards(bot.holeCards[0], bot.holeCards[1]);
     const effBB = bot.stack / bb;
-    const rfi = getRFIRange(bot.position, effBB, state.config.customRangeStrings);
+    const rfi = getRFIRange(
+      bot.position,
+      effBB,
+      state.config.customRangeStrings,
+      state.config.tableSize === 2
+    );
     const fOpen = getFacingOpenRanges(bot.position, state.config.customRangeStrings);
     const f3Bet = getFacingThreeBetRanges(state.config.customRangeStrings);
 
@@ -1218,14 +1276,98 @@ function getSafeStorage(): Storage | null {
   return null;
 }
 
+const VALID_GRADES = new Set<DecisionGrade>(['S', 'A', 'B', 'C', 'D']);
+const VALID_SKILLS = new Set<SkillCategory>(['preflop', 'value_sizing', 'aggression', 'defense']);
+
+function isValidCardObj(c: unknown): c is Card {
+  return (
+    typeof c === 'object' &&
+    c !== null &&
+    typeof (c as Card).id === 'number' &&
+    Number.isInteger((c as Card).id) &&
+    (c as Card).id >= 0 &&
+    (c as Card).id < 52 &&
+    typeof (c as Card).code === 'string'
+  );
+}
+
+function isValidDecisionRecord(d: unknown): d is HeroDecisionRecord {
+  if (typeof d !== 'object' || d === null) return false;
+  const rec = d as Partial<HeroDecisionRecord>;
+  return (
+    typeof rec.id === 'string' &&
+    typeof rec.street === 'string' &&
+    Array.isArray(rec.heroCards) &&
+    rec.heroCards.length === 2 &&
+    isValidCardObj(rec.heroCards[0]) &&
+    isValidCardObj(rec.heroCards[1]) &&
+    Array.isArray(rec.board) &&
+    rec.board.every(isValidCardObj) &&
+    typeof rec.pot === 'number' &&
+    Number.isFinite(rec.pot) &&
+    typeof rec.toCall === 'number' &&
+    Number.isFinite(rec.toCall) &&
+    typeof rec.heroStack === 'number' &&
+    Number.isFinite(rec.heroStack) &&
+    typeof rec.evLossBB === 'number' &&
+    Number.isFinite(rec.evLossBB) &&
+    typeof rec.grade === 'string' &&
+    VALID_GRADES.has(rec.grade as DecisionGrade) &&
+    typeof rec.skillCategory === 'string' &&
+    VALID_SKILLS.has(rec.skillCategory as SkillCategory) &&
+    typeof rec.evaluation === 'object' &&
+    rec.evaluation !== null &&
+    typeof rec.evaluation.bestAction === 'object' &&
+    rec.evaluation.bestAction !== null &&
+    Array.isArray(rec.evaluation.options)
+  );
+}
+
+function isValidReplayRecord(r: unknown): r is HandReplayRecord {
+  if (typeof r !== 'object' || r === null) return false;
+  const rec = r as Partial<HandReplayRecord>;
+  return (
+    typeof rec.id === 'string' &&
+    typeof rec.handNumber === 'number' &&
+    Number.isFinite(rec.handNumber) &&
+    typeof rec.timestamp === 'number' &&
+    Number.isFinite(rec.timestamp) &&
+    typeof rec.bigBlind === 'number' &&
+    Number.isFinite(rec.bigBlind) &&
+    rec.bigBlind > 0 &&
+    typeof rec.accuracyScore === 'number' &&
+    Number.isFinite(rec.accuracyScore) &&
+    typeof rec.netResultBB === 'number' &&
+    Number.isFinite(rec.netResultBB) &&
+    Array.isArray(rec.heroCards) &&
+    rec.heroCards.length === 2 &&
+    isValidCardObj(rec.heroCards[0]) &&
+    isValidCardObj(rec.heroCards[1]) &&
+    Array.isArray(rec.finalBoard) &&
+    rec.finalBoard.every(isValidCardObj) &&
+    Array.isArray(rec.decisions) &&
+    rec.decisions.every(isValidDecisionRecord)
+  );
+}
+
 export function loadArchivedReplays(): HandReplayRecord[] {
   const storage = getSafeStorage();
   if (!storage) return [];
   try {
     const raw = storage.getItem(REPLAY_STORAGE_KEY);
     if (!raw) return [];
-    const parsed = JSON.parse(raw);
-    return Array.isArray(parsed) ? parsed : [];
+    const parsed: unknown = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter(isValidReplayRecord)
+      .slice(0, MAX_ARCHIVED_REPLAYS)
+      .map((rec) => ({
+        ...rec,
+        decisions: rec.decisions.map((d) => ({
+          ...d,
+          engineSource: d.engineSource ?? d.evaluation.engineSource ?? 'heuristic-ts',
+        })),
+      }));
   } catch {
     return [];
   }
@@ -1234,12 +1376,13 @@ export function loadArchivedReplays(): HandReplayRecord[] {
 export function saveArchivedReplays(replays: readonly HandReplayRecord[]): void {
   const storage = getSafeStorage();
   if (!storage) return;
-  try {
-    storage.setItem(
-      REPLAY_STORAGE_KEY,
-      JSON.stringify(replays.slice(0, MAX_ARCHIVED_REPLAYS))
-    );
-  } catch {
-    // Ignore quota errors
+  const limits = [MAX_ARCHIVED_REPLAYS, 10, 5, 2, 1];
+  for (const limit of limits) {
+    try {
+      storage.setItem(REPLAY_STORAGE_KEY, JSON.stringify(replays.slice(0, limit)));
+      return;
+    } catch {
+      // Quota exceeded — retry with fewer archived hands to preserve the most recent replays
+    }
   }
 }

@@ -1,0 +1,54 @@
+name: CI — Tests, Build & Reproducible WASM Check
+
+on:
+  pull_request:
+    branches: ['main']
+  push:
+    branches: ['main']
+
+permissions:
+  contents: read
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+
+      - name: Setup Node.js 22
+        uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
+        with:
+          node-version: 22
+          cache: 'npm'
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Typecheck
+        run: npm run typecheck
+
+      - name: Run unit tests
+        run: npm test
+
+      - name: Build production bundle
+        run: npm run build
+
+      - name: Run Rust solver unit tests
+        run: cargo test --manifest-path wasm-solver/Cargo.toml --locked
+
+      - name: Verify reproducible WASM binary matches committed artifact
+        run: |
+          RUSTFLAGS='--cap-lints warn' cargo build \
+            --release \
+            --target wasm32-unknown-unknown \
+            --manifest-path wasm-solver/Cargo.toml \
+            --locked
+          BUILT_SHA=$(sha256sum wasm-solver/target/wasm32-unknown-unknown/release/postflop_wasm.wasm | awk '{print $1}')
+          COMMITTED_SHA=$(sha256sum public/solver/postflop_wasm.wasm | awk '{print $1}')
+          echo "Built SHA-256:     ${BUILT_SHA}"
+          echo "Committed SHA-256: ${COMMITTED_SHA}"
+          if [ "${BUILT_SHA}" != "${COMMITTED_SHA}" ]; then
+            echo "::error::public/solver/postflop_wasm.wasm is out of sync with wasm-solver/ source. Run npm run build:wasm."
+            exit 1
+          fi

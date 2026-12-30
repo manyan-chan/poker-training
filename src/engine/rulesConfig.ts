@@ -65,6 +65,113 @@ function getSafeStorage(): Storage | null {
   return null;
 }
 
+const VALID_ARCHETYPES = new Set<BotArchetype>([
+  'TAG',
+  'LAG',
+  'Nit',
+  'Calling Station',
+  'GTO-Balanced',
+]);
+
+function isPlainObject(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
+function finiteClamp(
+  val: unknown,
+  fallback: number,
+  min: number,
+  max: number
+): number {
+  if (typeof val !== 'number' && (typeof val !== 'string' || val.trim() === '')) {
+    return fallback;
+  }
+  const n = Number(val);
+  if (!Number.isFinite(n)) return fallback;
+  return Math.max(min, Math.min(max, n));
+}
+
+export function sanitizeTableConfig(raw: unknown): TableConfig {
+  if (!isPlainObject(raw)) {
+    return cloneConfig(DEFAULT_TABLE_CONFIG);
+  }
+
+  const tableSize: TableSize =
+    raw.tableSize === 2 || raw.tableSize === 6 || raw.tableSize === 9
+      ? raw.tableSize
+      : DEFAULT_TABLE_CONFIG.tableSize;
+
+  const gameFormat: GameFormat =
+    raw.gameFormat === 'tournament' ? 'tournament' : 'cash';
+
+  const bigBlind = finiteClamp(
+    raw.bigBlind,
+    DEFAULT_TABLE_CONFIG.bigBlind,
+    1,
+    10000
+  );
+  // Enforce 0.5 <= SB <= BB
+  const smallBlind = Math.min(
+    bigBlind,
+    finiteClamp(raw.smallBlind, Math.min(DEFAULT_TABLE_CONFIG.smallBlind, bigBlind), 0.5, bigBlind)
+  );
+  const startingStackBB = finiteClamp(
+    raw.startingStackBB,
+    DEFAULT_TABLE_CONFIG.startingStackBB,
+    10,
+    500
+  );
+  // Enforce 0 <= ante < starting stack (capped at 25% of starting stack)
+  const maxAnte = Math.max(0, Math.round(startingStackBB * bigBlind * 0.25 * 100) / 100);
+  const ante = finiteClamp(raw.ante, DEFAULT_TABLE_CONFIG.ante, 0, maxAnte);
+  const rakePct = finiteClamp(raw.rakePct, DEFAULT_TABLE_CONFIG.rakePct, 0, 15);
+  const rakeCapBB = finiteClamp(raw.rakeCapBB, DEFAULT_TABLE_CONFIG.rakeCapBB, 0, 20);
+
+  const fourColorDeck =
+    typeof raw.fourColorDeck === 'boolean'
+      ? raw.fourColorDeck
+      : DEFAULT_TABLE_CONFIG.fourColorDeck;
+  const showPotOddsInline =
+    typeof raw.showPotOddsInline === 'boolean'
+      ? raw.showPotOddsInline
+      : DEFAULT_TABLE_CONFIG.showPotOddsInline;
+
+  const validatedLineup: BotArchetype[] = Array.isArray(raw.botLineup)
+    ? raw.botLineup.filter(
+        (item): item is BotArchetype =>
+          typeof item === 'string' && VALID_ARCHETYPES.has(item as BotArchetype)
+      )
+    : [];
+  const botLineup =
+    validatedLineup.length > 0 ? validatedLineup : [...DEFAULT_BOT_LINEUP];
+
+  const customRangeStrings: Record<string, string> = {
+    ...DEFAULT_TABLE_CONFIG.customRangeStrings,
+  };
+  if (isPlainObject(raw.customRangeStrings)) {
+    for (const [k, v] of Object.entries(raw.customRangeStrings)) {
+      if (typeof v === 'string') {
+        customRangeStrings[k] = v;
+      }
+    }
+  }
+
+  return {
+    tableSize,
+    gameFormat,
+    smallBlind,
+    bigBlind,
+    ante,
+    startingStackBB,
+    rakePct,
+    rakeCapBB,
+    fourColorDeck,
+    showPotOddsInline,
+    botLineup,
+    customRangeStrings,
+  };
+}
+
 export function loadTableConfig(): TableConfig {
   const storage = getSafeStorage();
   if (!storage) return cloneConfig(DEFAULT_TABLE_CONFIG);
@@ -72,27 +179,8 @@ export function loadTableConfig(): TableConfig {
   try {
     const raw = storage.getItem(CONFIG_STORAGE_KEY);
     if (!raw) return cloneConfig(DEFAULT_TABLE_CONFIG);
-    const parsed = JSON.parse(raw) as Partial<TableConfig>;
-    return {
-      ...DEFAULT_TABLE_CONFIG,
-      ...parsed,
-      tableSize: parsed.tableSize === 2 || parsed.tableSize === 6 || parsed.tableSize === 9 ? parsed.tableSize : 6,
-      gameFormat: parsed.gameFormat === 'tournament' ? 'tournament' : 'cash',
-      smallBlind: Math.max(0.5, Number(parsed.smallBlind ?? DEFAULT_TABLE_CONFIG.smallBlind)),
-      bigBlind: Math.max(1, Number(parsed.bigBlind ?? DEFAULT_TABLE_CONFIG.bigBlind)),
-      ante: Math.max(0, Number(parsed.ante ?? DEFAULT_TABLE_CONFIG.ante)),
-      startingStackBB: Math.max(10, Math.min(500, Number(parsed.startingStackBB ?? DEFAULT_TABLE_CONFIG.startingStackBB))),
-      rakePct: Math.max(0, Math.min(15, Number(parsed.rakePct ?? DEFAULT_TABLE_CONFIG.rakePct))),
-      rakeCapBB: Math.max(0, Math.min(20, Number(parsed.rakeCapBB ?? DEFAULT_TABLE_CONFIG.rakeCapBB))),
-      botLineup:
-        Array.isArray(parsed.botLineup) && parsed.botLineup.length >= 1
-          ? parsed.botLineup
-          : [...DEFAULT_BOT_LINEUP],
-      customRangeStrings: {
-        ...DEFAULT_TABLE_CONFIG.customRangeStrings,
-        ...(parsed.customRangeStrings ?? {}),
-      },
-    };
+    const parsed: unknown = JSON.parse(raw);
+    return sanitizeTableConfig(parsed);
   } catch {
     return cloneConfig(DEFAULT_TABLE_CONFIG);
   }

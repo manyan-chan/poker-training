@@ -1,4 +1,4 @@
-import { rangeMatrixToString } from './cards';
+import { parseRangeString, rangeMatrixToString } from './cards';
 import {
   CoachActionId,
   CoachActionOption,
@@ -11,6 +11,7 @@ import {
 import {
   DEFAULT_RFI_STRINGS,
   SANDBOX_RANGE_PRESETS,
+  getFacingOpenRanges,
   getRFIRange,
 } from './ranges';
 
@@ -61,61 +62,146 @@ interface RawWasmExports {
   get_result_len(): number;
 }
 
-const DEFAULT_OOP_RANGE =
-  SANDBOX_RANGE_PRESETS.find((p) => p.id === 'bb_defend')?.rangeString ??
-  'TT-22,AQs-A2s,KQs-K4s,QJs-Q6s,JTs-J7s,T9s-T7s,98s-96s,87s-85s,76s,65s,54s,AQo-A8o,KQo-K9o,QJo-QTo,JTo';
-
-const DEFAULT_IP_RANGE = DEFAULT_RFI_STRINGS.BTN;
-
 function sanitizeRangeForPostflopSolver(raw: string): string {
-  // postflop-solver accepts comma-separated syntax like "AA-22,AKs-A2s,KQo:0.5"
-  return raw.replace(/\s+/g, '').replace(/;+/g, ',');
+  // postflop-solver requires descending ranges (e.g. "99-22", not "22-99") and no duplicate hands.
+  // Round-tripping through parseRangeString -> rangeMatrixToString guarantees canonical descending syntax.
+  const matrix = parseRangeString(raw);
+  const canonical = rangeMatrixToString(matrix);
+  return canonical.replace(/\s+/g, '').replace(/;+/g, ',');
+}
+
+const DEFAULT_OOP_RANGE = sanitizeRangeForPostflopSolver(
+  SANDBOX_RANGE_PRESETS.find((p) => p.id === 'bb_defend')?.rangeString ??
+    'TT-22,AQs-A2s,KQs-K4s,QJs-Q6s,JTs-J7s,T9s-T7s,98s-96s,87s-85s,76s,65s,54s,AQo-A8o,KQo-K9o,QJo-QTo,JTo'
+);
+
+const DEFAULT_IP_RANGE = sanitizeRangeForPostflopSolver(DEFAULT_RFI_STRINGS.BTN);
+const VALID_CARD_CODE_RE = /^[2-9TJQKA][shdc]$/;
+
+/**
+ * Checks whether a spot is cleanly supported by the fixed-tree HU SRP WASM CFR solver.
+ * Returns null if eligible, or a short user-facing reason why heuristic EV is used instead.
+ */
+export function getCfrIneligibilityReason(spot: CoachSpotInput): string | null {
+  if (spot.street !== 'river' && spot.street !== 'turn') {
+    return 'Preflop/Flop spot (heuristic)';
+  }
+  if (spot.street === 'turn' && spot.board.length !== 4) {
+    return 'Incomplete turn board';
+  }
+  if (spot.street === 'river' && spot.board.length !== 5) {
+    return 'Incomplete river board';
+  }
+  if ((spot.playersInPot ?? 2) > 2) {
+    return 'Multiway pot (heuristic)';
+  }
+  const facing = spot.facingBetCount ?? (spot.toCall > 0 ? 1 : 0);
+  if (facing > 1) {
+    return 'Facing a raise (heuristic)';
+  }
+  if ((spot.heroCurrentBet ?? 0) > 0.001) {
+    return 'Hero already bet this street (heuristic)';
+  }
+  if ((spot.preflopRaiseCount ?? 1) > 1 && !spot.villainRange) {
+    return '3-bet+ pot (heuristic)';
+  }
+  if (spot.heroStack <= 0.01 || spot.villainStack + spot.toCall <= 0.01) {
+    return 'No effective stack remaining';
+  }
+
+  const allCodes = [
+    spot.heroCards[0]?.code,
+    spot.heroCards[1]?.code,
+    ...spot.board.map((c) => c?.code),
+  ];
+  if (allCodes.some((code) => !code || !VALID_CARD_CODE_RE.test(code))) {
+    return 'Invalid card notation';
+  }
+  if (new Set(allCodes).size !== allCodes.length) {
+    return 'Duplicate card detected';
+  }
+
+  return null;
 }
 
 export function buildWasmRequestFromSpot(
   spot: CoachSpotInput,
   options?: { maxIterations?: number; targetExploitabilityPct?: number }
 ): WasmSolveRequest | null {
-  if ((spot.street !== 'river' && spot.street !== 'turn') || spot.board.length < 4) {
+  if (getCfrIneligibilityReason(spot) !== null) {
     return null;
   }
-  if (spot.street === 'river' && spot.board.length < 5) return null;
 
   const bb = Math.max(0.01, spot.bigBlind);
-  const toCallBB = Math.max(0, spot.toCall / bb);
+  const rawFacingBB = Math.max(0, spot.toCall / bb);
   const totalPotBB = Math.max(1, spot.pot / bb);
-  const startingPotBB = Math.max(1, toCallBB > 0 ? totalPotBB - toCallBB : totalPotBB);
+  const startingPotBB = Math.max(1, rawFacingBB > 0 ? totalPotBB - rawFacingBB : totalPotBB);
   const effStackBB = Math.max(
     1,
-    Math.min(spot.heroStack / bb, spot.villainStack / bb + toCallBB)
+    Math.min(spot.heroStack / bb, spot.villainStack / bb + rawFacingBB)
   );
+  const facingBetBB = Math.min(rawFacingBB, effStackBB);
 
   const heroIsIp =
     spot.isInPosition ??
     (['BTN', 'CO'].includes(spot.heroPosition) && spot.villainPosition !== 'BTN');
 
-  const villainRangeStr =
-    spot.villainRange && Object.keys(spot.villainRange).length > 0
-      ? sanitizeRangeForPostflopSolver(rangeMatrixToString(spot.villainRange))
-      : sanitizeRangeForPostflopSolver(
-          heroIsIp
-            ? DEFAULT_OOP_RANGE
-            : rangeMatrixToString(getRFIRange(spot.villainPosition ?? 'BTN', 100))
-        );
+  const isHU = Boolean(spot.isHeadsUp);
+  const vPos = spot.villainPosition ?? (heroIsIp ? 'BB' : 'BTN');
 
-  const heroRangeStr = sanitizeRangeForPostflopSolver(
-    heroIsIp
-      ? rangeMatrixToString(getRFIRange(spot.heroPosition, 100))
-      : DEFAULT_OOP_RANGE
-  );
+  // Derive ranges from preflop aggressor/defender roles rather than hard-wiring IP/OOP
+  let villainRangeStr: string;
+  if (spot.villainRange && Object.keys(spot.villainRange).length > 0) {
+    villainRangeStr = sanitizeRangeForPostflopSolver(rangeMatrixToString(spot.villainRange));
+  } else if (spot.isPreflopAggressor === false) {
+    villainRangeStr = sanitizeRangeForPostflopSolver(
+      rangeMatrixToString(getRFIRange(vPos, 100, spot.customOverrides, isHU))
+    );
+  } else if (spot.isPreflopAggressor === true) {
+    const callDefend = getFacingOpenRanges(vPos, spot.customOverrides).call;
+    villainRangeStr =
+      sanitizeRangeForPostflopSolver(rangeMatrixToString(callDefend)) || DEFAULT_OOP_RANGE;
+  } else {
+    villainRangeStr = sanitizeRangeForPostflopSolver(
+      heroIsIp
+        ? DEFAULT_OOP_RANGE
+        : rangeMatrixToString(getRFIRange(vPos, 100, spot.customOverrides, isHU))
+    );
+  }
+
+  let heroRangeStr: string;
+  if (spot.isPreflopAggressor === true) {
+    heroRangeStr = sanitizeRangeForPostflopSolver(
+      rangeMatrixToString(getRFIRange(spot.heroPosition, 100, spot.customOverrides, isHU))
+    );
+  } else if (spot.isPreflopAggressor === false) {
+    const heroCallDefend = getFacingOpenRanges(spot.heroPosition, spot.customOverrides).call;
+    heroRangeStr =
+      sanitizeRangeForPostflopSolver(rangeMatrixToString(heroCallDefend)) || DEFAULT_OOP_RANGE;
+  } else {
+    heroRangeStr = sanitizeRangeForPostflopSolver(
+      heroIsIp
+        ? rangeMatrixToString(getRFIRange(spot.heroPosition, 100, spot.customOverrides, isHU))
+        : DEFAULT_OOP_RANGE
+    );
+  }
 
   const flop = `${spot.board[0].code}${spot.board[1].code}${spot.board[2].code}`;
   const turn = spot.board[3].code;
   const river = spot.street === 'river' ? spot.board[4].code : null;
   const heroHand = `${spot.heroCards[0].code}${spot.heroCards[1].code}`;
 
+  const rakeRate =
+    spot.rakePct && Number.isFinite(spot.rakePct) && spot.rakePct > 0
+      ? Number(Math.min(0.15, spot.rakePct / 100).toFixed(4))
+      : 0;
+  const rakeCapTenths =
+    rakeRate > 0 && spot.rakeCapBB && Number.isFinite(spot.rakeCapBB) && spot.rakeCapBB > 0
+      ? Math.round(spot.rakeCapBB * 10)
+      : 0;
+
   return {
-    street: spot.street,
+    street: spot.street as 'river' | 'turn',
     oopRange: heroIsIp ? villainRangeStr || DEFAULT_OOP_RANGE : heroRangeStr || DEFAULT_OOP_RANGE,
     ipRange: heroIsIp ? heroRangeStr || DEFAULT_IP_RANGE : villainRangeStr || DEFAULT_IP_RANGE,
     flop,
@@ -125,10 +211,12 @@ export function buildWasmRequestFromSpot(
     effectiveStackTenths: Math.max(10, Math.round(effStackBB * 10)),
     heroIsIp,
     heroHand,
-    facingBetTenths: Math.max(0, Math.round(toCallBB * 10)),
-    maxIterations: options?.maxIterations ?? (spot.street === 'river' ? 260 : 100),
+    facingBetTenths: Math.max(0, Math.round(facingBetBB * 10)),
+    rakeRate,
+    rakeCapTenths,
+    maxIterations: options?.maxIterations ?? (spot.street === 'river' ? 260 : 55),
     targetExploitabilityPct:
-      options?.targetExploitabilityPct ?? (spot.street === 'river' ? 0.3 : 0.6),
+      options?.targetExploitabilityPct ?? (spot.street === 'river' ? 0.3 : 1.0),
   };
 }
 
@@ -185,12 +273,12 @@ function mapCfrActionToOption(
 
   const freqNote =
     act.probPct >= 85
-      ? `Pure CFR Nash line (${act.probPct.toFixed(0)}% frequency).`
+      ? `Primary solver-approximated line (${act.probPct.toFixed(0)}% frequency in HU SRP tree).`
       : act.probPct >= 15
-      ? `Mixed CFR Nash strategy (${act.probPct.toFixed(0)}% frequency — near-indifferent EV).`
+      ? `Mixed solver-approximated line (${act.probPct.toFixed(0)}% frequency — near-indifferent EV).`
       : act.probPct > 0
-      ? `Low-frequency CFR mix (${act.probPct.toFixed(0)}%).`
-      : `0% frequency in Discounted-CFR Nash equilibrium.`;
+      ? `Low-frequency solver mix (${act.probPct.toFixed(0)}%).`
+      : `0% frequency in approximated CFR tree.`;
 
   return {
     id,
@@ -283,12 +371,12 @@ export function mergeCfrIntoEvaluation(
     villainCombos: cfr.villainCombos,
     options: mapped,
     bestAction,
-    summary: `Discounted-CFR GTO (${cfr.exploitabilityPct.toFixed(2)}% expl): ${mixSummary || bestAction.label} — leads at ${bestAction.evBB >= 0 ? '+' : ''}${bestAction.evBB.toFixed(2)} BB EV (${cfr.heroEquityPct.toFixed(1)}% equity vs Villain's range at this node).`,
+    summary: `Solver-Approximated CFR (${cfr.exploitabilityPct.toFixed(2)}% expl): ${mixSummary || bestAction.label} — leads at ${bestAction.evBB >= 0 ? '+' : ''}${bestAction.evBB.toFixed(2)} BB EV (${cfr.heroEquityPct.toFixed(1)}% equity vs assumed range at this node).`,
   };
 }
 
 // ============================================================================
-// Direct Synchronous WASM Execution (for Node.js / Vitest unit testing)
+// Direct Synchronous WASM Execution (for Node.js / Vitest & River fallback)
 // ============================================================================
 
 let nodeWasmExports: RawWasmExports | null = null;
@@ -309,37 +397,55 @@ export async function runCfrWasmDirect(
     nodeWasmExports = instance.exports as unknown as RawWasmExports;
   }
 
+  const exp = nodeWasmExports;
   const enc = new TextEncoder();
   const dec = new TextDecoder();
   const payload = enc.encode(JSON.stringify(req));
   const t0 = performance.now();
 
-  const inPtr = nodeWasmExports.alloc(payload.length);
-  new Uint8Array(nodeWasmExports.memory.buffer, inPtr, payload.length).set(payload);
+  const inPtr = exp.alloc(payload.length);
+  let outLen = 0;
+  try {
+    new Uint8Array(exp.memory.buffer, inPtr, payload.length).set(payload);
+    outLen = exp.solve_spot(inPtr, payload.length);
+  } catch (err) {
+    // On a WASM trap (panic="abort"), discard the instance so leaked allocations do not accumulate
+    nodeWasmExports = null;
+    throw err;
+  } finally {
+    if (nodeWasmExports === exp) {
+      try {
+        exp.dealloc(inPtr, payload.length);
+      } catch {
+        nodeWasmExports = null;
+      }
+    }
+  }
 
-  const outLen = nodeWasmExports.solve_spot(inPtr, payload.length);
-  nodeWasmExports.dealloc(inPtr, payload.length);
-
-  const outPtr = nodeWasmExports.get_result_ptr();
-  const actualLen = outLen > 0 ? outLen : nodeWasmExports.get_result_len();
-  const outBytes = new Uint8Array(nodeWasmExports.memory.buffer, outPtr, actualLen);
+  const outPtr = exp.get_result_ptr();
+  const actualLen = outLen > 0 ? outLen : exp.get_result_len();
+  const outBytes = new Uint8Array(exp.memory.buffer, outPtr, actualLen);
   const parsed = JSON.parse(dec.decode(outBytes)) as WasmSolveResponse;
   parsed.elapsedMs = Number((performance.now() - t0).toFixed(1));
   return parsed;
 }
 
 // ============================================================================
-// Browser Web Worker Client (Inline Blob Worker + Direct WASM Fallback) + LRU Cache
+// Browser Web Worker Client (Inline Blob Worker + Timeout + Cancellation) + LRU Cache
 // ============================================================================
 
+interface PendingEntry {
+  resolve: (res: WasmSolveResponse) => void;
+  reject: (err: Error) => void;
+  timer: ReturnType<typeof setTimeout>;
+}
+
 let workerInstance: Worker | null = null;
-let workerDisabled = false;
+let workerUnsupported = false;
+let workerHasWasm = false;
 let browserWasmBytesPromise: Promise<ArrayBuffer> | null = null;
 let nextRequestId = 1;
-const pendingRequests = new Map<
-  number,
-  { resolve: (res: WasmSolveResponse) => void; reject: (err: Error) => void }
->();
+const pendingRequests = new Map<number, PendingEntry>();
 const solveCache = new Map<string, WasmSolveResponse>();
 const MAX_CACHE_ENTRIES = 32;
 
@@ -354,10 +460,15 @@ self.onmessage = async (ev) => {
     if (!cachedExports) {
       if (!initPromise) {
         if (!wasmBytes) throw new Error('WASM bytes not provided');
-        initPromise = WebAssembly.instantiate(wasmBytes).then(({ instance }) => {
-          cachedExports = instance.exports;
-          return cachedExports;
-        });
+        initPromise = WebAssembly.instantiate(wasmBytes)
+          .then(({ instance }) => {
+            cachedExports = instance.exports;
+            return cachedExports;
+          })
+          .catch((err) => {
+            initPromise = null;
+            throw err;
+          });
       }
       await initPromise;
     }
@@ -365,47 +476,95 @@ self.onmessage = async (ev) => {
     const t0 = performance.now();
     const input = enc.encode(payloadJson);
     const inPtr = exp.alloc(input.length);
-    new Uint8Array(exp.memory.buffer, inPtr, input.length).set(input);
-    const outLen = exp.solve_spot(inPtr, input.length);
-    exp.dealloc(inPtr, input.length);
+    let outLen = 0;
+    try {
+      new Uint8Array(exp.memory.buffer, inPtr, input.length).set(input);
+      outLen = exp.solve_spot(inPtr, input.length);
+    } catch (trapErr) {
+      cachedExports = null;
+      initPromise = null;
+      self.postMessage({
+        id,
+        ok: false,
+        trapped: true,
+        error: trapErr && trapErr.message ? trapErr.message : String(trapErr),
+      });
+      return;
+    } finally {
+      if (cachedExports === exp) {
+        try { exp.dealloc(inPtr, input.length); } catch (_) { cachedExports = null; initPromise = null; }
+      }
+    }
     const outPtr = exp.get_result_ptr();
     const len = outLen > 0 ? outLen : exp.get_result_len();
     const out = new Uint8Array(exp.memory.buffer, outPtr, len);
     const resultJson = dec.decode(out);
     const elapsedMs = Number((performance.now() - t0).toFixed(1));
-    self.postMessage({ id, ok: true, resultJson, elapsedMs });
+    self.postMessage({ id, ok: true, wasmReady: true, resultJson, elapsedMs });
   } catch (err) {
     self.postMessage({ id, ok: false, error: err && err.message ? err.message : String(err) });
   }
 };
 `;
 
-let workerHasWasm = false;
-
-function getBrowserWasmUrl(): string {
-  // Respects Vite base: './' so it works cleanly on GitHub Pages subpaths & custom domains
+export function getBrowserWasmUrl(): string {
+  const base =
+    (import.meta as unknown as { env?: { BASE_URL?: string } }).env?.BASE_URL ?? './';
+  const normalizedBase = base.endsWith('/') ? base : `${base}/`;
   if (typeof window !== 'undefined') {
-    return new URL('./solver/postflop_wasm.wasm', window.location.href).href;
+    return new URL(`${normalizedBase}solver/postflop_wasm.wasm`, window.location.href).href;
   }
-  return './solver/postflop_wasm.wasm';
+  return `${normalizedBase}solver/postflop_wasm.wasm`;
 }
 
 function fetchBrowserWasmBytes(): Promise<ArrayBuffer> {
   if (!browserWasmBytesPromise) {
     const wasmUrl = getBrowserWasmUrl();
-    browserWasmBytesPromise = fetch(wasmUrl).then((r) => {
-      if (!r.ok) {
+    browserWasmBytesPromise = fetch(wasmUrl)
+      .then((r) => {
+        if (!r.ok) {
+          browserWasmBytesPromise = null;
+          throw new Error(`Failed to fetch WASM (${r.status})`);
+        }
+        return r.arrayBuffer();
+      })
+      .catch((err) => {
         browserWasmBytesPromise = null;
-        throw new Error(`Failed to fetch WASM (${r.status})`);
-      }
-      return r.arrayBuffer();
-    });
+        throw err;
+      });
   }
   return browserWasmBytesPromise;
 }
 
+function terminateWorker(reason: string): void {
+  if (workerInstance) {
+    try {
+      workerInstance.terminate();
+    } catch {
+      // Ignore termination errors
+    }
+    workerInstance = null;
+  }
+  workerHasWasm = false;
+  for (const [id, entry] of pendingRequests.entries()) {
+    clearTimeout(entry.timer);
+    entry.reject(new Error(reason));
+    pendingRequests.delete(id);
+  }
+}
+
+/**
+ * Cancels any in-flight CFR solve by terminating the Web Worker immediately
+ * so stale solves never block the worker queue.
+ */
+export function cancelPendingCfrSolves(): void {
+  if (pendingRequests.size > 0 || workerInstance) {
+    terminateWorker('CFR solve cancelled');
+  }
+}
+
 function getOrCreateWorker(): Worker | null {
-  if (workerDisabled || typeof Worker === 'undefined' || typeof Blob === 'undefined') {
+  if (workerUnsupported || typeof Worker === 'undefined' || typeof Blob === 'undefined') {
     return null;
   }
   if (workerInstance) return workerInstance;
@@ -421,13 +580,24 @@ function getOrCreateWorker(): Worker | null {
       ev: MessageEvent<{
         id: number;
         ok: boolean;
+        wasmReady?: boolean;
+        trapped?: boolean;
         resultJson?: string;
         elapsedMs?: number;
         error?: string;
       }>
     ) => {
       const entry = pendingRequests.get(ev.data.id);
+      if (ev.data.wasmReady) {
+        workerHasWasm = true;
+      }
+      if (ev.data.trapped) {
+        // Recreate worker cleanly after any WASM trap
+        terminateWorker(ev.data.error ?? 'WASM solver trapped');
+        return;
+      }
       if (!entry) return;
+      clearTimeout(entry.timer);
       pendingRequests.delete(ev.data.id);
 
       if (!ev.data.ok || !ev.data.resultJson) {
@@ -444,26 +614,24 @@ function getOrCreateWorker(): Worker | null {
     };
 
     worker.onerror = (err) => {
-      console.warn('[CFR-WASM] Worker error, falling back to direct browser WASM:', err.message);
-      workerDisabled = true;
-      workerHasWasm = false;
-      for (const [id, entry] of pendingRequests.entries()) {
-        entry.reject(new Error(err.message || 'WASM worker crashed'));
-        pendingRequests.delete(id);
-      }
-      workerInstance = null;
+      console.warn('[CFR-WASM] Worker error, resetting worker:', err.message);
+      terminateWorker(err.message || 'WASM worker crashed');
     };
 
     workerInstance = worker;
     return workerInstance;
   } catch (err) {
-    console.warn('[CFR-WASM] Unable to spawn worker, using direct WASM:', err);
-    workerDisabled = true;
+    console.warn('[CFR-WASM] Unable to spawn worker:', err);
+    workerUnsupported = true;
     return null;
   }
 }
 
 async function runBrowserDirectWasm(req: WasmSolveRequest): Promise<WasmSolveResponse> {
+  // Never block the browser main thread with a multi-second turn solve
+  if (req.street === 'turn') {
+    throw new Error('Turn CFR solving requires a Web Worker and will not run on the main thread');
+  }
   const bytes = await fetchBrowserWasmBytes();
   // Yield a macrotask so UI loading indicators paint before running synchronous WASM
   await new Promise((r) => setTimeout(r, 16));
@@ -471,14 +639,18 @@ async function runBrowserDirectWasm(req: WasmSolveRequest): Promise<WasmSolveRes
 }
 
 /**
- * Solves a River or Turn spot asynchronously using b-inary/postflop-solver WASM
- * inside a non-blocking Web Worker (with same-origin WASM fetch & automatic fallback),
- * returning an upgraded CoachEvaluation.
+ * Solves an eligible River or Turn spot asynchronously using b-inary/postflop-solver WASM
+ * inside a non-blocking Web Worker (with cancellation & timeouts), returning a
+ * solver-approximated CoachEvaluation. Never runs Turn solves on the main thread.
  */
 export async function solveSpotWithCfrWasm(
   spot: CoachSpotInput,
   baseEvaluation?: CoachEvaluation,
-  options?: { maxIterations?: number; targetExploitabilityPct?: number }
+  options?: {
+    maxIterations?: number;
+    targetExploitabilityPct?: number;
+    timeoutMs?: number;
+  }
 ): Promise<CoachEvaluation | null> {
   const req = buildWasmRequestFromSpot(spot, options);
   if (!req) return null;
@@ -490,8 +662,14 @@ export async function solveSpotWithCfrWasm(
     return mergeCfrIntoEvaluation(base, cached, spot);
   }
 
+  // Cancel any stale in-flight solve so it cannot block the worker queue
+  if (pendingRequests.size > 0) {
+    terminateWorker('Superseded by newer spot');
+  }
+
   let resp: WasmSolveResponse | null = null;
   const worker = getOrCreateWorker();
+  const timeoutMs = options?.timeoutMs ?? (req.street === 'river' ? 5000 : 12000);
 
   if (worker) {
     try {
@@ -501,10 +679,12 @@ export async function solveSpotWithCfrWasm(
       if (!workerHasWasm) {
         const masterBytes = await fetchBrowserWasmBytes();
         transferBuf = masterBytes.slice(0);
-        workerHasWasm = true;
       }
       resp = await new Promise<WasmSolveResponse>((resolve, reject) => {
-        pendingRequests.set(id, { resolve, reject });
+        const timer = setTimeout(() => {
+          terminateWorker(`CFR ${req.street} solve timed out after ${timeoutMs}ms`);
+        }, timeoutMs);
+        pendingRequests.set(id, { resolve, reject, timer });
         if (transferBuf) {
           worker.postMessage({ id, wasmBytes: transferBuf, payloadJson }, [transferBuf]);
         } else {
@@ -512,11 +692,28 @@ export async function solveSpotWithCfrWasm(
         }
       });
     } catch (err) {
-      console.warn('[CFR-WASM] Worker solve failed, trying direct WASM fallback:', err);
-      resp = await runBrowserDirectWasm(req);
+      const msg = err instanceof Error ? err.message : String(err);
+      if (msg.includes('cancelled') || msg.includes('Superseded')) {
+        return null;
+      }
+      // Never fall back to main-thread solving for Turn spots or timeouts
+      if (req.street === 'turn' || msg.includes('timed out')) {
+        console.warn('[CFR-WASM] Worker solve did not complete:', msg);
+        return null;
+      }
+      console.warn('[CFR-WASM] Worker river solve failed, trying direct WASM fallback:', msg);
+      try {
+        resp = await runBrowserDirectWasm(req);
+      } catch {
+        return null;
+      }
     }
-  } else if (typeof fetch !== 'undefined') {
-    resp = await runBrowserDirectWasm(req);
+  } else if (typeof fetch !== 'undefined' && req.street === 'river') {
+    try {
+      resp = await runBrowserDirectWasm(req);
+    } catch {
+      return null;
+    }
   }
 
   if (!resp || !resp.ok || resp.actions.length === 0) {

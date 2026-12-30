@@ -156,14 +156,21 @@ export const TableView: React.FC<TableViewProps> = ({
   const {
     evaluation: liveEval,
     cfrLoading,
+    cfrElapsedMs,
+    cfrIneligibleReason,
+    cfrError,
     canRunTurnCfr,
     runTurnCfr,
+    cancelCfr,
   } = useHybridCoach(liveSpot, baseLiveEval, !blindMode);
 
-  // Keep bet slider synced within legal range whenever Hero's turn updates
+  // Sync bet slider ONCE per Hero decision spot (never overwrite while dragging when async CFR arrives)
+  const turnSpotKey = isHeroTurn
+    ? `${tableState.handNumber}-${tableState.street}-${tableState.actionLog.length}`
+    : '';
   useEffect(() => {
     if (isHeroTurn && (legal.canBet || legal.canRaise)) {
-      const suggested = liveEval?.bestAction?.amountChips;
+      const suggested = baseLiveEval?.bestAction?.amountChips;
       const defaultBet =
         suggested &&
         suggested >= legal.minBetOrRaiseTo &&
@@ -172,7 +179,8 @@ export const TableView: React.FC<TableViewProps> = ({
           : legal.minBetOrRaiseTo;
       setSliderAmount(Number(defaultBet.toFixed(1)));
     }
-  }, [isHeroTurn, legal.canBet, legal.canRaise, legal.minBetOrRaiseTo, legal.maxBetOrRaiseTo, liveEval]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [turnSpotKey]);
 
   // Automated bot stepping (fast-paced when Hero is folded or all-in)
   useEffect(() => {
@@ -196,7 +204,8 @@ export const TableView: React.FC<TableViewProps> = ({
 
   const handleHeroAction = (kind: GameActionKind, amount?: number) => {
     if (!isHeroTurn) return;
-    const next = applyPlayerAction(tableState, kind, amount, liveEval);
+    // Always pass synchronous heuristic baseLiveEval so grades never depend on CFR timing or Blind Mode
+    const next = applyPlayerAction(tableState, kind, amount, baseLiveEval);
     if (kind === 'fold' && !next.handOver) {
       onUpdateTable(fastForwardBots(next));
       return;
@@ -268,6 +277,7 @@ export const TableView: React.FC<TableViewProps> = ({
           <button
             id="toggle-blind-mode"
             type="button"
+            aria-pressed={blindMode}
             onClick={() => setBlindMode((b) => !b)}
             className={`inline-flex min-h-[38px] items-center gap-1.5 rounded-lg border px-3 py-1.5 text-xs font-semibold transition-colors cursor-pointer ${
               blindMode
@@ -282,6 +292,7 @@ export const TableView: React.FC<TableViewProps> = ({
           <button
             id="reset-table-btn"
             type="button"
+            aria-label="Reset stacks and start fresh session"
             onClick={onResetTable}
             title="Reset stacks and start fresh session"
             className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center gap-1 rounded-lg border border-stone-700/80 bg-stone-900/70 px-2.5 py-1.5 text-xs font-medium text-stone-300 hover:border-stone-500 hover:text-white cursor-pointer"
@@ -760,8 +771,12 @@ export const TableView: React.FC<TableViewProps> = ({
               title="Live AI Coach HUD"
               onSelectAction={isHeroTurn ? handleCoachQuickAction : undefined}
               cfrLoading={cfrLoading}
+              cfrElapsedMs={cfrElapsedMs}
+              cfrIneligibleReason={cfrIneligibleReason}
+              cfrError={cfrError}
               canRunTurnCfr={canRunTurnCfr}
               onRunTurnCfr={runTurnCfr}
+              onCancelCfr={cancelCfr}
             />
 
             {/* Compact Live Action Feed */}
@@ -772,28 +787,34 @@ export const TableView: React.FC<TableViewProps> = ({
                   {tableState.actionLog.length} actions
                 </span>
               </div>
-              <div className="max-h-40 space-y-1 overflow-y-auto pr-1 text-xs">
-                {tableState.actionLog.slice(-10).map((entry, idx) => (
-                  <div
-                    key={`${entry.seatIndex}-${idx}`}
-                    className="flex items-center justify-between rounded-lg bg-black/25 px-2 py-1"
-                  >
-                    <div className="flex items-center gap-1.5 truncate">
-                      <span className="text-[10px] uppercase text-emerald-300/60">
-                        {entry.street.slice(0, 3)}
-                      </span>
-                      <span className="font-semibold text-stone-200">
-                        {entry.playerName}
-                      </span>
-                      <span className="text-[10px] text-amber-300/80">
-                        ({entry.position})
+              <div
+                aria-label="Hand action history"
+                className="max-h-40 space-y-1 overflow-y-auto pr-1 text-xs"
+              >
+                {(() => {
+                  const feedStart = Math.max(0, tableState.actionLog.length - 10);
+                  return tableState.actionLog.slice(feedStart).map((entry, idx) => (
+                    <div
+                      key={`${tableState.handNumber}-${feedStart + idx}`}
+                      className="flex items-center justify-between rounded-lg bg-black/25 px-2 py-1"
+                    >
+                      <div className="flex items-center gap-1.5 truncate">
+                        <span className="text-[10px] uppercase text-emerald-300/60">
+                          {entry.street.slice(0, 3)}
+                        </span>
+                        <span className="font-semibold text-stone-200">
+                          {entry.playerName}
+                        </span>
+                        <span className="text-[10px] text-amber-300/80">
+                          ({entry.position})
+                        </span>
+                      </div>
+                      <span className="font-mono-num text-[11px] font-semibold text-emerald-200">
+                        {entry.label}
                       </span>
                     </div>
-                    <span className="font-mono-num text-[11px] font-semibold text-emerald-200">
-                      {entry.label}
-                    </span>
-                  </div>
-                ))}
+                  ));
+                })()}
               </div>
             </div>
           </div>

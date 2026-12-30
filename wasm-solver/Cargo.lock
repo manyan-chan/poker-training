@@ -32,7 +32,7 @@ checksum = "9f7c3e4beb33f85d45ae3e3a1792185706c8e16d043238c593331cc7cd313b50"
 [[package]]
 name = "postflop-solver"
 version = "0.1.0"
-source = "git+https://github.com/b-inary/postflop-solver.git#9d1509fe5077d019825f833eed04b16d342dfda1"
+source = "git+https://github.com/b-inary/postflop-solver.git?rev=9d1509fe5077d019825f833eed04b16d342dfda1#9d1509fe5077d019825f833eed04b16d342dfda1"
 dependencies = [
  "once_cell",
  "regex",

@@ -274,7 +274,7 @@ export function calculateEquityVsRange(
   }
 
   // Case 2: Turn (4 board cards) — Exact Enumeration if within budget
-  if (board.length === 4 && combos.length * (remainingDeckIds.length - 2) <= 32000) {
+  if (board.length === 4 && combos.length * (remainingDeckIds.length - 2) <= 45000) {
     let winW = 0;
     let tieW = 0;
     let totalW = 0;
@@ -314,8 +314,8 @@ export function calculateEquityVsRange(
   }
 
   // Case 3: Preflop / Flop / Large Turn — Fast Weighted Monte Carlo
-  const maxIterations = options?.maxIterations ?? (board.length === 0 ? 1800 : 2200);
-  const timeBudgetMs = options?.timeBudgetMs ?? 45;
+  const maxIterations = options?.maxIterations ?? (board.length === 0 ? 3600 : 4400);
+  const timeBudgetMs = options?.timeBudgetMs ?? 80;
   const seed =
     options?.seed ??
     ((hole[0].id * 131 + hole[1].id * 37 + board.reduce((a, b) => a * 17 + b.id, 7)) >>> 0);

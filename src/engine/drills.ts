@@ -415,6 +415,22 @@ export function getCuratedDrills(track?: DrillTrack): DrillScenario[] {
   return track ? _cachedCurated.filter((d) => d.track === track) : _cachedCurated;
 }
 
+const POSTFLOP_POSITION_ORDER: readonly Position[] = [
+  'SB',
+  'BB',
+  'UTG',
+  'UTG+1',
+  'MP',
+  'LJ',
+  'HJ',
+  'CO',
+  'BTN',
+];
+
+function isPositionIP(hero: Position, villain: Position): boolean {
+  return POSTFLOP_POSITION_ORDER.indexOf(hero) > POSTFLOP_POSITION_ORDER.indexOf(villain);
+}
+
 /**
  * Infinite seeded procedural scenario generator.
  * Creates realistic poker spots for any of the 3 tracks and solves them live via coach.ts.
@@ -500,7 +516,7 @@ export function generateProceduralDrill(
       bigBlind: 1,
       facingBetCount,
       isPreflopAggressor: scenarioKind === 2,
-      isInPosition: heroPosition === 'BTN' || (heroPosition === 'CO' && villainPosition !== 'BTN'),
+      isInPosition: isPositionIP(heroPosition, villainPosition),
       seed,
     };
 
@@ -546,7 +562,7 @@ export function generateProceduralDrill(
       bigBlind: 1,
       facingBetCount: 0,
       isPreflopAggressor: true,
-      isInPosition: heroPosition === 'BTN' || villainPosition === 'BB',
+      isInPosition: isPositionIP(heroPosition, villainPosition),
       seed,
     };
 
@@ -568,8 +584,17 @@ export function generateProceduralDrill(
   // Track 3: Defense & Bluff-Catching (Turn or River facing a bet)
   const isRiver = rng.next() > 0.35;
   const board = deck.slice(2, isRiver ? 7 : 6);
-  const heroPosition = rng.pick(['BB', 'BTN', 'CO'] as Position[]);
-  const villainPosition: Position = heroPosition === 'BB' ? rng.pick(['BTN', 'CO'] as Position[]) : 'CO';
+  const defenseMatchups: ReadonlyArray<{ hero: Position; villain: Position }> = [
+    { hero: 'BB', villain: 'BTN' },
+    { hero: 'BB', villain: 'CO' },
+    { hero: 'BB', villain: 'HJ' },
+    { hero: 'BTN', villain: 'CO' },
+    { hero: 'BTN', villain: 'HJ' },
+    { hero: 'CO', villain: 'HJ' },
+    { hero: 'CO', villain: 'UTG' },
+    { hero: 'SB', villain: 'BTN' },
+  ];
+  const { hero: heroPosition, villain: villainPosition } = rng.pick(defenseMatchups);
   const potBeforeBet = isRiver ? rng.pick([14, 18, 24, 30]) : rng.pick([10, 14, 18]);
   const betFrac = rng.pick([0.33, 0.5, 0.66, 0.85, 1.0]);
   const betSizeBB = Math.max(2, Math.round(potBeforeBet * betFrac * 2) / 2);
@@ -597,7 +622,7 @@ export function generateProceduralDrill(
     bigBlind: 1,
     facingBetCount: 1,
     isPreflopAggressor: false,
-    isInPosition: heroPosition === 'BTN',
+    isInPosition: isPositionIP(heroPosition, villainPosition),
     seed,
   };
 
@@ -655,27 +680,56 @@ function getSafeStorage(): Storage | null {
   return null;
 }
 
+function nonNegInt(val: unknown): number {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0
+    ? Math.floor(val)
+    : 0;
+}
+
+function nonNegFloat(val: unknown): number {
+  return typeof val === 'number' && Number.isFinite(val) && val >= 0
+    ? Math.round(val * 100) / 100
+    : 0;
+}
+
+function isRecord(val: unknown): val is Record<string, unknown> {
+  return typeof val === 'object' && val !== null && !Array.isArray(val);
+}
+
 export function loadDrillStats(): DrillStats {
   const storage = getSafeStorage();
   if (!storage) return createEmptyDrillStats();
   try {
     const raw = storage.getItem(DRILL_STATS_STORAGE_KEY);
     if (!raw) return createEmptyDrillStats();
-    const parsed = JSON.parse(raw) as Partial<DrillStats>;
+    const parsed: unknown = JSON.parse(raw);
+    if (!isRecord(parsed)) return createEmptyDrillStats();
+
+    const gc = isRecord(parsed.gradeCounts) ? parsed.gradeCounts : {};
+    const ta = isRecord(parsed.trackAttempts) ? parsed.trackAttempts : {};
+    const tc = isRecord(parsed.trackCorrect) ? parsed.trackCorrect : {};
+
     return {
-      ...createEmptyDrillStats(),
-      ...parsed,
+      totalAttempts: nonNegInt(parsed.totalAttempts),
+      currentStreak: nonNegInt(parsed.currentStreak),
+      bestStreak: nonNegInt(parsed.bestStreak),
+      totalEvLossBB: nonNegFloat(parsed.totalEvLossBB),
       gradeCounts: {
-        ...createEmptyDrillStats().gradeCounts,
-        ...(parsed.gradeCounts ?? {}),
+        S: nonNegInt(gc.S),
+        A: nonNegInt(gc.A),
+        B: nonNegInt(gc.B),
+        C: nonNegInt(gc.C),
+        D: nonNegInt(gc.D),
       },
       trackAttempts: {
-        ...createEmptyDrillStats().trackAttempts,
-        ...(parsed.trackAttempts ?? {}),
+        preflop: nonNegInt(ta.preflop),
+        postflop_cbet: nonNegInt(ta.postflop_cbet),
+        defense: nonNegInt(ta.defense),
       },
       trackCorrect: {
-        ...createEmptyDrillStats().trackCorrect,
-        ...(parsed.trackCorrect ?? {}),
+        preflop: nonNegInt(tc.preflop),
+        postflop_cbet: nonNegInt(tc.postflop_cbet),
+        defense: nonNegInt(tc.defense),
       },
     };
   } catch {

@@ -285,8 +285,12 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
   const {
     evaluation,
     cfrLoading,
+    cfrElapsedMs,
+    cfrIneligibleReason,
+    cfrError,
     canRunTurnCfr,
     runTurnCfr,
+    cancelCfr,
   } = useHybridCoach(sandboxSpot, baseEvaluation, true);
 
   return (
@@ -421,7 +425,10 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
               </div>
             </div>
             {parseError && (
-              <div className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200">
+              <div
+                role="alert"
+                className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200"
+              >
                 {parseError}
               </div>
             )}
@@ -597,6 +604,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
               </span>
               <button
                 type="button"
+                aria-label="Clear range matrix"
                 title="Clear range matrix"
                 onClick={() => {
                   setVillainRange({});
@@ -660,6 +668,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
                   <button
                     key={hc}
                     type="button"
+                    aria-pressed={w > 0}
                     onPointerDown={(e) => {
                       e.preventDefault();
                       const nextVal = w > 0 ? 0 : 1;
@@ -709,8 +718,12 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             evaluation={evaluation}
             title="Sandbox Spot EV Lab"
             cfrLoading={cfrLoading}
+            cfrElapsedMs={cfrElapsedMs}
+            cfrIneligibleReason={cfrIneligibleReason}
+            cfrError={cfrError}
             canRunTurnCfr={canRunTurnCfr}
             onRunTurnCfr={runTurnCfr}
+            onCancelCfr={cancelCfr}
           />
         </div>
       </div>
