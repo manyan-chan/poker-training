@@ -1,0 +1,24 @@
+{
+  "name": "Hold'em Edge — NLHE AI Strategy Trainer",
+  "short_name": "Hold'em Edge",
+  "description": "100% client-side No-Limit Texas Hold'em AI Strategy Trainer with GTO CFR-WASM, drills, hand replay, and equity sandbox.",
+  "start_url": "./",
+  "scope": "./",
+  "display": "standalone",
+  "background_color": "#05110d",
+  "theme_color": "#071a14",
+  "icons": [
+    {
+      "src": "./icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any maskable"
+    },
+    {
+      "src": "./icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any maskable"
+    }
+  ]
+}
