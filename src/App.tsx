@@ -1,0 +1,243 @@
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  FlaskConical,
+  History,
+  Settings2,
+  Spade,
+  Swords,
+  Target,
+} from 'lucide-react';
+import {
+  HandReplayRecord,
+  MAX_ARCHIVED_REPLAYS,
+  TableState,
+  buildHandReplayRecord,
+  createInitialTableState,
+  loadArchivedReplays,
+  saveArchivedReplays,
+  startNewHand,
+} from './engine/game';
+import {
+  TableConfig,
+  loadTableConfig,
+  saveTableConfig,
+} from './engine/rulesConfig';
+import { DrillsView } from './components/DrillsView';
+import { ReplayView } from './components/ReplayView';
+import { RulesEditorView } from './components/RulesEditorView';
+import { SandboxView } from './components/SandboxView';
+import { TableView } from './components/TableView';
+
+type TabId = 'table' | 'drills' | 'replay' | 'sandbox' | 'rules';
+
+const TABS: Array<{ id: TabId; label: string; shortLabel: string; icon: React.ReactNode }> = [
+  { id: 'table', label: 'Live Table', shortLabel: 'Table', icon: <Swords className="h-4 w-4" /> },
+  { id: 'drills', label: 'Skill Drills', shortLabel: 'Drills', icon: <Target className="h-4 w-4" /> },
+  { id: 'replay', label: 'Hand Replay', shortLabel: 'Replay', icon: <History className="h-4 w-4" /> },
+  { id: 'sandbox', label: 'Equity Sandbox', shortLabel: 'Sandbox', icon: <FlaskConical className="h-4 w-4" /> },
+  { id: 'rules', label: 'Rules & Config', shortLabel: 'Rules', icon: <Settings2 className="h-4 w-4" /> },
+];
+
+export default function App() {
+  const [activeTab, setActiveTab] = useState<TabId>('table');
+  const [config, setConfig] = useState<TableConfig>(() => loadTableConfig());
+  const [tableState, setTableState] = useState<TableState>(() =>
+    createInitialTableState(loadTableConfig())
+  );
+  const [archivedReplays, setArchivedReplays] = useState<HandReplayRecord[]>(() =>
+    loadArchivedReplays()
+  );
+
+  // Track which handNumber was already archived so we don't duplicate on re-renders
+  const archivedHandRef = useRef<number>(0);
+
+  useEffect(() => {
+    if (
+      tableState.handOver &&
+      tableState.handNumber !== archivedHandRef.current &&
+      tableState.heroDecisions.length > 0
+    ) {
+      archivedHandRef.current = tableState.handNumber;
+      const record = buildHandReplayRecord(tableState);
+      if (record) {
+        setArchivedReplays((prev) => {
+          const next = [record, ...prev].slice(0, MAX_ARCHIVED_REPLAYS);
+          saveArchivedReplays(next);
+          return next;
+        });
+      }
+    }
+  }, [tableState]);
+
+  const currentHandReplay = useMemo(() => {
+    if (tableState.heroDecisions.length === 0) return null;
+    return buildHandReplayRecord(tableState);
+  }, [tableState]);
+
+  const handleUpdateConfig = useCallback((next: TableConfig) => {
+    setConfig(next);
+    saveTableConfig(next);
+    // Live-sync display preferences immediately onto active table
+    setTableState((prev) => ({
+      ...prev,
+      config: {
+        ...prev.config,
+        fourColorDeck: next.fourColorDeck,
+        showPotOddsInline: next.showPotOddsInline,
+        customRangeStrings: next.customRangeStrings,
+      },
+    }));
+  }, []);
+
+  const handleApplyAndStartTable = useCallback(() => {
+    archivedHandRef.current = 0;
+    setTableState(createInitialTableState(config));
+    setActiveTab('table');
+  }, [config]);
+
+  const handleNextHand = useCallback(() => {
+    setTableState((prev) => startNewHand(prev));
+  }, []);
+
+  const handleResetTable = useCallback(() => {
+    archivedHandRef.current = 0;
+    setTableState(createInitialTableState(config));
+  }, [config]);
+
+  const handleClearArchive = useCallback(() => {
+    setArchivedReplays([]);
+    saveArchivedReplays([]);
+  }, []);
+
+  return (
+    <div className="flex min-h-[100dvh] flex-col bg-[#05110d] text-stone-100">
+      {/* Sticky Top Navigation Shell */}
+      <header className="safe-top sticky top-0 z-40 border-b border-emerald-200/12 bg-[#061611]/95 backdrop-blur-md">
+        <div className="mx-auto flex max-w-[1440px] items-center justify-between gap-2 px-3 py-1.5 sm:px-5 md:py-2 landscape-compact-pad">
+          {/* Brand Emblem */}
+          <div className="flex items-center gap-2 shrink-0">
+            <div className="flex h-7 w-7 sm:h-8 sm:w-8 items-center justify-center rounded-xl border border-amber-400/45 bg-gradient-to-br from-[#144c38] to-[#08241a] shadow-md">
+              <Spade className="h-3.5 w-3.5 sm:h-4 sm:w-4 text-amber-300 fill-amber-300/20" />
+            </div>
+            <div className="leading-tight">
+              <h1 className="text-sm font-extrabold tracking-tight text-white">
+                Hold&apos;em Edge
+              </h1>
+              <p className="hidden text-[10px] font-medium text-emerald-200/60 xl:block">
+                NLHE AI Strategy Trainer · Offline CFR-WASM
+              </p>
+            </div>
+          </div>
+
+          {/* Mobile Status Pill (tabs live in thumb-friendly bottom bar below <md) */}
+          <span className="md:hidden rounded-full border border-emerald-400/25 bg-emerald-950/70 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+            GTO CFR-WASM · Offline
+          </span>
+
+          {/* Desktop & Landscape 5-Tab Navigation Bar (>= md, fits cleanly inside 844px!) */}
+          <nav
+            aria-label="Primary Navigation"
+            className="hidden md:flex items-center gap-1"
+          >
+            {TABS.map((tab) => {
+              const isActive = activeTab === tab.id;
+              return (
+                <button
+                  key={tab.id}
+                  id={`nav-tab-${tab.id}`}
+                  type="button"
+                  onClick={() => setActiveTab(tab.id)}
+                  className={`relative inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer lg:px-3.5 ${
+                    isActive
+                      ? 'bg-gradient-to-r from-amber-500/25 to-emerald-500/20 text-amber-200 border border-amber-400/45 shadow-sm'
+                      : 'border border-transparent text-emerald-100/70 hover:bg-white/5 hover:text-white'
+                  }`}
+                >
+                  <span className={isActive ? 'text-amber-300' : 'text-emerald-300/70'}>
+                    {tab.icon}
+                  </span>
+                  <span className="hidden lg:inline">{tab.label}</span>
+                  <span className="lg:hidden">{tab.shortLabel}</span>
+                  {tab.id === 'replay' && archivedReplays.length > 0 && (
+                    <span className="font-mono-num ml-0.5 rounded-full bg-emerald-500/25 px-1.5 py-0.2 text-[10px] font-bold text-emerald-200">
+                      {archivedReplays.length}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+        </div>
+      </header>
+
+      {/* Active View Content (extra bottom padding on <md for fixed iPhone tab bar) */}
+      <main className="flex-1 pb-[74px] md:pb-4">
+        {activeTab === 'table' && (
+          <TableView
+            tableState={tableState}
+            onUpdateTable={setTableState}
+            onNextHand={handleNextHand}
+            onResetTable={handleResetTable}
+            onOpenReplay={() => setActiveTab('replay')}
+          />
+        )}
+        {activeTab === 'drills' && (
+          <DrillsView fourColorDeck={config.fourColorDeck} />
+        )}
+        {activeTab === 'replay' && (
+          <ReplayView
+            currentHandReplay={currentHandReplay}
+            archivedReplays={archivedReplays}
+            fourColorDeck={config.fourColorDeck}
+            onClearArchive={handleClearArchive}
+            onGoToTable={() => setActiveTab('table')}
+          />
+        )}
+        {activeTab === 'sandbox' && (
+          <SandboxView fourColorDeck={config.fourColorDeck} />
+        )}
+        {activeTab === 'rules' && (
+          <RulesEditorView
+            config={config}
+            onChangeConfig={handleUpdateConfig}
+            onApplyAndStartTable={handleApplyAndStartTable}
+          />
+        )}
+      </main>
+
+      {/* Native iPhone-Style Fixed Bottom 5-Tab Navigation Bar (< md) */}
+      <nav
+        aria-label="Mobile Navigation"
+        className="safe-bottom fixed inset-x-0 bottom-0 z-50 grid grid-cols-5 border-t border-emerald-200/15 bg-[#061611]/96 backdrop-blur-lg md:hidden"
+      >
+        {TABS.map((tab) => {
+          const isActive = activeTab === tab.id;
+          return (
+            <button
+              key={tab.id}
+              id={`mobile-nav-tab-${tab.id}`}
+              type="button"
+              onClick={() => setActiveTab(tab.id)}
+              className={`relative flex min-h-[56px] flex-col items-center justify-center gap-0.5 px-1 py-1.5 text-[10px] font-semibold transition-colors cursor-pointer ${
+                isActive ? 'text-amber-300' : 'text-emerald-100/65 hover:text-white'
+              }`}
+            >
+              {isActive && (
+                <span className="absolute top-0 h-0.5 w-8 rounded-full bg-amber-400" />
+              )}
+              <span className="relative">
+                {tab.icon}
+                {tab.id === 'replay' && archivedReplays.length > 0 && (
+                  <span className="font-mono-num absolute -right-3 -top-1.5 rounded-full bg-emerald-500 px-1 text-[9px] font-bold text-stone-950">
+                    {archivedReplays.length}
+                  </span>
+                )}
+              </span>
+              <span>{tab.shortLabel}</span>
+            </button>
+          );
+        })}
+      </nav>
+    </div>
+  );
+}
