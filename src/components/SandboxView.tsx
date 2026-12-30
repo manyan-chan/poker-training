@@ -28,6 +28,15 @@ import {
   SANDBOX_RANGE_PRESETS,
   getRangeStats,
 } from '../engine/ranges';
+import {
+  UI_STRINGS,
+  localizeArchetype,
+  localizeBotProfile,
+  localizeCardParseError,
+  localizeRangeLabel,
+  localizeRangePresetName,
+  useLocale,
+} from '../i18n';
 import { CoachPanel } from './CoachPanel';
 import { EmptyCardSlot, PlayingCard } from './PlayingCard';
 import { useHybridCoach } from './useHybridCoach';
@@ -39,6 +48,7 @@ interface SandboxViewProps {
 interface SpotPreset {
   id: string;
   label: string;
+  labelZh: string;
   heroStr: string;
   boardStr: string;
   rangePresetId: string;
@@ -54,6 +64,7 @@ const SPOT_PRESETS: readonly SpotPreset[] = [
   {
     id: 'tp_vs_fd',
     label: 'Top Pair vs Flush Draw',
+    labelZh: '頂對 vs 同花聽牌',
     heroStr: 'Ah Kd',
     boardStr: 'Kh Jh 4c',
     rangePresetId: 'capped_call',
@@ -67,6 +78,7 @@ const SPOT_PRESETS: readonly SpotPreset[] = [
   {
     id: 'set_wet',
     label: 'Top Set on Wet Board',
+    labelZh: '濕潤牌面頂暗三條',
     heroStr: 'Jh Jc',
     boardStr: 'Js Ts 8d',
     rangePresetId: 'capped_call',
@@ -80,6 +92,7 @@ const SPOT_PRESETS: readonly SpotPreset[] = [
   {
     id: 'river_blocker',
     label: 'River Bluff-Catcher (A♥ Blocker)',
+    labelZh: '河牌抓詐（A♥ 阻擋牌）',
     heroStr: 'Ah 9c',
     boardStr: 'Ad Jh 7h 3c 2h',
     rangePresetId: 'btn_open',
@@ -93,6 +106,7 @@ const SPOT_PRESETS: readonly SpotPreset[] = [
   {
     id: 'combo_draw',
     label: 'Combo Draw Facing Flop Bet',
+    labelZh: '複合聽牌面對翻牌下注',
     heroStr: 'Qd Jd',
     boardStr: 'Kd 9d 4c',
     rangePresetId: 'co_open',
@@ -109,11 +123,21 @@ const POSITIONS: Position[] = ['UTG', 'HJ', 'CO', 'BTN', 'SB', 'BB'];
 const ARCHETYPES: BotArchetype[] = ['GTO-Balanced', 'TAG', 'LAG', 'Nit', 'Calling Station'];
 
 export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
+  const { locale, isZh } = useLocale();
+  const t = UI_STRINGS[locale].sandbox;
+
   const [heroCards, setHeroCards] = useState<Card[]>(() => parseCards('Ah Kd'));
   const [boardCards, setBoardCards] = useState<Card[]>(() => parseCards('Kh Jh 4c'));
   const [heroText, setHeroText] = useState('Ah Kd');
   const [boardText, setBoardText] = useState('Kh Jh 4c');
-  const [parseError, setParseError] = useState<string | null>(null);
+  const [parseError, setParseError] = useState<
+    | { kind: 'hero'; msg: string }
+    | { kind: 'board'; msg: string }
+    | { kind: 'need_two' }
+    | { kind: 'board_count' }
+    | { kind: 'duplicate' }
+    | null
+  >(null);
   const [pickerTarget, setPickerTarget] = useState<'hero' | 'board'>('board');
 
   const [villainRange, setVillainRange] = useState<RangeMatrix>(() =>
@@ -166,30 +190,46 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
     const hRes = tryParseCards(nextHero);
     const bRes = tryParseCards(nextBoard);
     if (hRes.error) {
-      setParseError(`Hero cards: ${hRes.error}`);
+      setParseError({ kind: 'hero', msg: hRes.error });
       return;
     }
     if (bRes.error) {
-      setParseError(`Board cards: ${bRes.error}`);
+      setParseError({ kind: 'board', msg: bRes.error });
       return;
     }
     if (hRes.cards.length !== 2) {
-      setParseError('Hero must have exactly 2 cards.');
+      setParseError({ kind: 'need_two' });
       return;
     }
     if (![0, 3, 4, 5].includes(bRes.cards.length)) {
-      setParseError('Board must have 0 (Preflop), 3 (Flop), 4 (Turn), or 5 (River) cards.');
+      setParseError({ kind: 'board_count' });
       return;
     }
     const allIds = new Set([...hRes.cards.map((c) => c.id), ...bRes.cards.map((c) => c.id)]);
     if (allIds.size !== hRes.cards.length + bRes.cards.length) {
-      setParseError('Duplicate card detected between Hero hand and Board.');
+      setParseError({ kind: 'duplicate' });
       return;
     }
     setParseError(null);
     setHeroCards(hRes.cards);
     setBoardCards(bRes.cards);
   };
+
+  const renderedError = useMemo(() => {
+    if (!parseError) return null;
+    switch (parseError.kind) {
+      case 'hero':
+        return t.errHeroCards(localizeCardParseError(parseError.msg, locale));
+      case 'board':
+        return t.errBoardCards(localizeCardParseError(parseError.msg, locale));
+      case 'need_two':
+        return t.errHeroNeedTwo;
+      case 'board_count':
+        return t.errBoardCount;
+      case 'duplicate':
+        return t.errDuplicateCard;
+    }
+  }, [parseError, locale, t]);
 
   const handlePickCard = (card: Card) => {
     // Clicking an already placed card removes it
@@ -305,7 +345,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
         <div className="flex items-center gap-2">
           <FlaskConical className="h-4 w-4 text-amber-400" />
           <span className="text-xs font-bold uppercase tracking-wider text-emerald-100">
-            Classic Spot Presets:
+            {t.classicPresets}
           </span>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -317,7 +357,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
               className="inline-flex min-h-[36px] items-center gap-1 rounded-lg border border-emerald-300/25 bg-black/35 px-2.5 py-1 text-xs font-semibold text-emerald-100 hover:border-amber-400/60 hover:text-amber-200 cursor-pointer"
             >
               <Sparkles className="h-3 w-3 text-amber-400" />
-              {p.label}
+              {isZh ? p.labelZh : p.label}
             </button>
           ))}
         </div>
@@ -331,7 +371,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             <div className="flex items-center justify-between">
               <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-100">
                 <Calculator className="h-4 w-4 text-amber-400" />
-                Hero Hand & Board
+                {t.heroHandAndBoard}
               </h2>
               <button
                 type="button"
@@ -343,7 +383,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
                 className="inline-flex items-center gap-1 text-[11px] text-stone-400 hover:text-rose-300 cursor-pointer"
               >
                 <Trash2 className="h-3 w-3" />
-                Clear Board
+                {t.clearBoard}
               </button>
             </div>
 
@@ -352,7 +392,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-[10px] font-bold uppercase text-emerald-200/70">
-                    Hero ({heroPos})
+                    {t.hero} ({heroPos})
                   </div>
                   <div className="mt-1 flex gap-1.5">
                     {[0, 1].map((i) =>
@@ -373,7 +413,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
                 </div>
                 <div>
                   <div className="text-[10px] font-bold uppercase text-emerald-200/70">
-                    Board ({boardCards.length}/5)
+                    {t.boardCount(boardCards.length)}
                   </div>
                   <div className="mt-1 flex gap-1">
                     {[0, 1, 2, 3, 4].map((i) =>
@@ -399,7 +439,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             <div className="grid grid-cols-2 gap-2">
               <div>
                 <label className="text-[10px] font-semibold uppercase text-emerald-200/65">
-                  Hero Shorthand
+                  {t.heroShorthand}
                 </label>
                 <input
                   id="sandbox-hero-input"
@@ -412,7 +452,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
               </div>
               <div>
                 <label className="text-[10px] font-semibold uppercase text-emerald-200/65">
-                  Board Shorthand
+                  {t.boardShorthand}
                 </label>
                 <input
                   id="sandbox-board-input"
@@ -424,19 +464,19 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
                 />
               </div>
             </div>
-            {parseError && (
+            {renderedError && (
               <div
                 role="alert"
                 className="rounded-lg border border-rose-400/40 bg-rose-500/15 px-2.5 py-1.5 text-[11px] text-rose-200"
               >
-                {parseError}
+                {renderedError}
               </div>
             )}
 
             {/* Target Selector + 52-Card Interactive Picker */}
             <div className="flex items-center justify-between pt-1">
               <span className="text-[10px] font-bold uppercase text-emerald-200/60">
-                Quick Card Picker:
+                {t.quickCardPicker}
               </span>
               <div className="flex rounded-lg bg-black/40 p-0.5 text-[11px]">
                 <button
@@ -448,7 +488,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
                       : 'text-emerald-200/70'
                   }`}
                 >
-                  Pick Hero
+                  {t.pickHero}
                 </button>
                 <button
                   type="button"
@@ -459,7 +499,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
                       : 'text-emerald-200/70'
                   }`}
                 >
-                  Pick Board
+                  {t.pickBoard}
                 </button>
               </div>
             </div>
@@ -514,7 +554,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
           <div className="panel-jade grid grid-cols-2 gap-2.5 rounded-2xl p-4">
             <div>
               <label className="text-[10px] font-semibold uppercase text-emerald-200/65">
-                Pot Size (BB)
+                {t.potSizeBB}
               </label>
               <input
                 type="number"
@@ -527,7 +567,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             </div>
             <div>
               <label className="text-[10px] font-semibold uppercase text-emerald-200/65">
-                Facing Bet (BB)
+                {t.facingBetBB}
               </label>
               <input
                 type="number"
@@ -540,7 +580,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             </div>
             <div>
               <label className="text-[10px] font-semibold uppercase text-emerald-200/65">
-                Eff. Stack (BB)
+                {t.effStackBB}
               </label>
               <input
                 type="number"
@@ -553,7 +593,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             </div>
             <div>
               <label className="text-[10px] font-semibold uppercase text-emerald-200/65">
-                Hero Position
+                {t.heroPosition}
               </label>
               <select
                 value={heroPos}
@@ -569,18 +609,26 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             </div>
             <div className="col-span-2">
               <label className="text-[10px] font-semibold uppercase text-emerald-200/65">
-                Villain Archetype
+                {t.villainArchetype}
               </label>
               <select
                 value={archetype}
                 onChange={(e) => setArchetype(e.target.value as BotArchetype)}
                 className="mt-1 w-full rounded-lg border border-emerald-300/20 bg-black/45 px-2.5 py-1.5 text-xs text-white focus:border-amber-400 focus:outline-none"
               >
-                {ARCHETYPES.map((a) => (
-                  <option key={a} value={a}>
-                    {a} — {BOT_PROFILES[a].tagline}
-                  </option>
-                ))}
+                {ARCHETYPES.map((a) => {
+                  const prof = localizeBotProfile(
+                    a,
+                    BOT_PROFILES[a].tagline,
+                    BOT_PROFILES[a].description,
+                    locale
+                  );
+                  return (
+                    <option key={a} value={a}>
+                      {localizeArchetype(a, locale)} — {prof.tagline}
+                    </option>
+                  );
+                })}
               </select>
             </div>
           </div>
@@ -592,20 +640,18 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
             <div>
               <h2 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-100">
                 <Grid className="h-4 w-4 text-amber-400" />
-                Villain 13×13 Range Matrix
+                {t.matrixTitle}
               </h2>
-              <p className="text-[11px] text-emerald-200/65">
-                Click or drag across cells to paint Villain&apos;s continuing range
-              </p>
+              <p className="text-[11px] text-emerald-200/65">{t.matrixSubtitle}</p>
             </div>
             <div className="flex items-center gap-2">
               <span className="font-mono-num rounded-lg border border-amber-400/35 bg-amber-500/15 px-2.5 py-1 text-xs font-bold text-amber-300">
-                {rangeStats.pct}% ({rangeStats.combos} combos)
+                {t.combosTag(rangeStats.pct, rangeStats.combos)}
               </span>
               <button
                 type="button"
-                aria-label="Clear range matrix"
-                title="Clear range matrix"
+                aria-label={t.clearMatrixAria}
+                title={t.clearMatrixAria}
                 onClick={() => {
                   setVillainRange({});
                   setRangeLabel('Empty Range');
@@ -633,7 +679,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
                     : 'border-emerald-200/15 bg-black/35 text-emerald-100/75 hover:border-emerald-300/40'
                 }`}
               >
-                {preset.name}
+                {localizeRangePresetName(preset.id, preset.name, locale)}
               </button>
             ))}
           </div>
@@ -693,21 +739,21 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
           {/* Range String Readout */}
           <div className="rounded-xl border border-emerald-200/10 bg-black/35 p-2.5 text-[11px]">
             <div className="flex items-center justify-between text-[10px] font-bold uppercase text-emerald-200/55">
-              <span>Range Notation ({rangeLabel})</span>
+              <span>{t.rangeNotation(localizeRangeLabel(rangeLabel, locale))}</span>
               <div className="flex items-center gap-2">
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-xs bg-amber-400" /> Pairs
+                  <span className="h-2 w-2 rounded-xs bg-amber-400" /> {t.pairs}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-xs bg-emerald-400" /> Suited
+                  <span className="h-2 w-2 rounded-xs bg-emerald-400" /> {t.suited}
                 </span>
                 <span className="inline-flex items-center gap-1">
-                  <span className="h-2 w-2 rounded-xs bg-teal-500" /> Offsuit
+                  <span className="h-2 w-2 rounded-xs bg-teal-500" /> {t.offsuit}
                 </span>
               </div>
             </div>
             <div className="font-mono-num mt-1 max-h-14 overflow-y-auto text-emerald-100/80 break-words">
-              {rangeMatrixToString(villainRange) || 'Empty — click cells or select a preset above.'}
+              {rangeMatrixToString(villainRange) || t.emptyNotation}
             </div>
           </div>
         </div>
@@ -716,7 +762,7 @@ export const SandboxView: React.FC<SandboxViewProps> = ({ fourColorDeck }) => {
         <div className="flex flex-col gap-3">
           <CoachPanel
             evaluation={evaluation}
-            title="Sandbox Spot EV Lab"
+            title={t.labTitle}
             cfrLoading={cfrLoading}
             cfrElapsedMs={cfrElapsedMs}
             cfrIneligibleReason={cfrIneligibleReason}

@@ -13,10 +13,23 @@ import {
   CoachActionOption,
   CoachEvaluation,
   DecisionGrade,
-  SKILL_CATEGORY_LABELS,
   TacticalStance,
 } from '../engine/coach';
 import { formatCardPretty } from '../engine/cards';
+import {
+  UI_STRINGS,
+  localizeActionLabel,
+  localizeBlockerNote,
+  localizeBoardTag,
+  localizeCfrReason,
+  localizeDrawSummary,
+  localizeHandLabel,
+  localizeRangeLabel,
+  localizeRationale,
+  localizeSkillCategory,
+  localizeStance,
+  useLocale,
+} from '../i18n';
 
 interface CoachPanelProps {
   evaluation: CoachEvaluation | null;
@@ -63,7 +76,7 @@ export const GRADE_COLORS: Record<DecisionGrade, string> = {
 
 export const CoachPanel: React.FC<CoachPanelProps> = ({
   evaluation,
-  title = 'AI EV Strategy Coach',
+  title,
   compact = false,
   chosenOptionId = null,
   gradeBadge = null,
@@ -76,16 +89,18 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
   onRunTurnCfr,
   onCancelCfr,
 }) => {
+  const { locale } = useLocale();
+  const t = UI_STRINGS[locale].coach;
+  const resolvedTitle = title ?? t.defaultTitle;
+
   if (!evaluation) {
     return (
       <div className="panel-jade rounded-2xl p-4 text-sm text-emerald-100/60">
         <div className="flex items-center gap-2 font-semibold text-emerald-100">
           <Brain className="h-4 w-4 text-amber-400" />
-          <span>{title}</span>
+          <span>{resolvedTitle}</span>
         </div>
-        <p className="mt-2 text-xs text-emerald-100/55">
-          Waiting for Hero&apos;s turn to compute live equity, pot odds, and optimal BB EV lines.
-        </p>
+        <p className="mt-2 text-xs text-emerald-100/55">{t.waitingText}</p>
       </div>
     );
   }
@@ -104,7 +119,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
         <div className="flex items-center gap-2">
           <Brain className="h-4 w-4 text-amber-400 shrink-0" />
           <h3 className="text-xs font-bold uppercase tracking-wider text-emerald-100/90">
-            {title}
+            {resolvedTitle}
           </h3>
         </div>
         <div className="flex flex-wrap items-center gap-1.5">
@@ -112,7 +127,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             <span
               className={`font-mono-num inline-flex items-center gap-1 rounded-md border px-2 py-0.5 text-xs font-bold ${GRADE_COLORS[gradeBadge.grade]}`}
             >
-              Grade {gradeBadge.grade}
+              {t.gradeLabel(gradeBadge.grade)}
               <span className="opacity-80">(-{gradeBadge.evLossBB.toFixed(2)} BB)</span>
             </span>
           )}
@@ -120,7 +135,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             className={`inline-flex items-center gap-1 rounded-full border px-2.5 py-0.5 text-[11px] font-semibold ${stanceCfg.bg}`}
           >
             {stanceCfg.icon}
-            {evaluation.stance}
+            {localizeStance(evaluation.stance, locale)}
           </span>
         </div>
       </div>
@@ -135,8 +150,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             <>
               <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-400 shrink-0" />
               <span className="font-semibold text-amber-200 truncate">
-                Solving CFR in worker…{' '}
-                {cfrElapsedMs > 0 ? `${(cfrElapsedMs / 1000).toFixed(1)}s` : ''}
+                {t.solvingCfr(cfrElapsedMs > 0 ? `${(cfrElapsedMs / 1000).toFixed(1)}s` : '')}
               </span>
             </>
           ) : isCfr ? (
@@ -144,13 +158,15 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               <Cpu className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
               <span
                 className="font-bold text-emerald-300"
-                title="Discounted-CFR solved on a compact HU SRP tree with assumed ranges"
+                title={t.cfrTooltip}
               >
-                Solver-Approximated (CFR)
+                {t.cfrBadge}
               </span>
               <span className="font-mono-num text-[10px] text-emerald-200/70">
-                ({evaluation.exploitabilityPct?.toFixed(2)}% expl
-                {evaluation.solveTimeMs ? ` · ${Math.round(evaluation.solveTimeMs)}ms` : ''})
+                {t.cfrExpl(
+                  evaluation.exploitabilityPct?.toFixed(2) ?? '0.00',
+                  evaluation.solveTimeMs
+                )}
               </span>
             </>
           ) : (
@@ -158,10 +174,10 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               <Sparkles className="h-3.5 w-3.5 text-amber-400/80 shrink-0" />
               <span className="font-medium text-emerald-100/80 truncate">
                 {cfrError
-                  ? cfrError
+                  ? localizeCfrReason(cfrError, locale)
                   : cfrIneligibleReason && !cfrIneligibleReason.startsWith('Preflop/Flop')
-                  ? `Heuristic EV · ${cfrIneligibleReason}`
-                  : 'Heuristic EV Engine'}
+                  ? t.heuristicPrefix(localizeCfrReason(cfrIneligibleReason, locale))
+                  : t.heuristicEngine}
               </span>
             </>
           )}
@@ -173,7 +189,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             onClick={onCancelCfr}
             className="inline-flex items-center gap-1 rounded-lg border border-rose-400/45 bg-rose-500/15 px-2 py-0.5 text-[10px] font-bold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
           >
-            Cancel
+            {t.cancel}
           </button>
         )}
 
@@ -185,7 +201,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
             className="inline-flex items-center gap-1 rounded-lg border border-amber-400/45 bg-amber-500/20 px-2 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/30 cursor-pointer"
           >
             <Cpu className="h-3 w-3" />
-            Run Turn CFR
+            {t.runTurnCfr}
           </button>
         )}
       </div>
@@ -194,7 +210,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
       <div className="grid grid-cols-4 gap-1.5 rounded-xl bg-black/30 p-2 border border-emerald-200/10">
         <div className="flex flex-col">
           <span className="text-[10px] uppercase tracking-wider text-emerald-200/55">
-            Equity ({evaluation.equityMethod === 'cfr' ? 'CFR' : evaluation.equityMethod === 'exact' ? 'Exact' : 'MC'})
+            {t.equityLabel(evaluation.equityMethod)}
           </span>
           <span className="font-mono-num text-sm font-bold text-emerald-300">
             {evaluation.equityPct.toFixed(1)}%
@@ -202,15 +218,15 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
         </div>
         <div className="flex flex-col">
           <span className="text-[10px] uppercase tracking-wider text-emerald-200/55">
-            Pot Odds
+            {t.potOdds}
           </span>
           <span className="font-mono-num text-sm font-bold text-amber-300">
-            {evaluation.potOddsPct > 0 ? `${evaluation.potOddsPct.toFixed(1)}%` : 'Free'}
+            {evaluation.potOddsPct > 0 ? `${evaluation.potOddsPct.toFixed(1)}%` : t.free}
           </span>
         </div>
         <div className="flex flex-col">
           <span className="text-[10px] uppercase tracking-wider text-emerald-200/55">
-            SPR
+            {t.spr}
           </span>
           <span className="font-mono-num text-sm font-bold text-stone-100">
             {evaluation.spr >= 50 ? '50+' : evaluation.spr.toFixed(1)}
@@ -218,7 +234,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
         </div>
         <div className="flex flex-col">
           <span className="text-[10px] uppercase tracking-wider text-emerald-200/55">
-            MDF
+            {t.mdf}
           </span>
           <span className="font-mono-num text-sm font-bold text-sky-300">
             {evaluation.potOddsPct > 0 ? `${evaluation.mdfPct.toFixed(0)}%` : '—'}
@@ -229,10 +245,10 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
       {/* Hand Strength, Texture & Draws */}
       <div className="flex flex-wrap items-center gap-1.5 text-[11px]">
         <span className="rounded-md bg-emerald-900/70 px-2 py-0.5 font-semibold text-emerald-100 border border-emerald-500/25">
-          {evaluation.handLabel}
+          {localizeHandLabel(evaluation.handLabel, locale)}
         </span>
         <span className="rounded-md bg-stone-900/80 px-2 py-0.5 text-stone-300 border border-stone-700/60">
-          vs {evaluation.villainRangeLabel} ({evaluation.villainCombos} combos)
+          {t.vsRange(localizeRangeLabel(evaluation.villainRangeLabel, locale), evaluation.villainCombos)}
         </span>
         {!compact &&
           evaluation.boardTexture.tags.slice(0, 3).map((tag) => (
@@ -240,7 +256,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               key={tag}
               className="rounded-md bg-black/35 px-2 py-0.5 text-emerald-200/75 border border-emerald-300/15"
             >
-              {tag}
+              {localizeBoardTag(tag, locale)}
             </span>
           ))}
       </div>
@@ -248,12 +264,15 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
       {evaluation.draws.cleanOutCount > 0 && (
         <div className="rounded-lg bg-emerald-950/60 px-2.5 py-1.5 text-[11px] border border-emerald-400/20">
           <span className="font-semibold text-amber-300">
-            Draws ({evaluation.draws.cleanOutCount} clean outs):{' '}
+            {t.drawsLabel(evaluation.draws.cleanOutCount)}
           </span>
-          <span className="text-emerald-100/85">{evaluation.draws.summary}</span>
+          <span className="text-emerald-100/85">
+            {localizeDrawSummary(evaluation.draws.summary, locale)}
+          </span>
           {!compact && evaluation.draws.cleanOuts.length <= 15 && (
             <div className="font-mono-num mt-1 text-[10px] text-emerald-200/65">
-              Outs: {evaluation.draws.cleanOuts.map(formatCardPretty).join(' ')}
+              {t.outsLabel}
+              {evaluation.draws.cleanOuts.map(formatCardPretty).join(' ')}
             </div>
           )}
         </div>
@@ -262,8 +281,8 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
       {/* Action EV Rankings */}
       <div className="flex flex-col gap-1.5">
         <div className="flex items-center justify-between text-[10px] font-semibold uppercase tracking-wider text-emerald-200/55 px-1">
-          <span>{isCfr ? 'Action Line & Nash Freq' : 'Action Line'}</span>
-          <span>{isCfr ? 'CFR EV (BB)' : 'Est. EV (BB)'}</span>
+          <span>{isCfr ? t.actionLineHeaderCfr : t.actionLineHeaderHeur}</span>
+          <span>{isCfr ? t.evHeaderCfr : t.evHeaderHeur}</span>
         </div>
         {evaluation.options.map((opt) => {
           const isBest = opt.isOptimal;
@@ -298,7 +317,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                       isBest ? 'text-emerald-200' : 'text-stone-200'
                     }`}
                   >
-                    {opt.label}
+                    {localizeActionLabel(opt.label, locale)}
                   </span>
                   {opt.gtoFreqPct !== undefined && (
                     <span
@@ -315,7 +334,7 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
                   )}
                   {isChosen && (
                     <span className="rounded bg-amber-400/20 px-1.5 py-0.5 text-[10px] font-bold text-amber-300">
-                      YOU
+                      {t.youBadge}
                     </span>
                   )}
                 </div>
@@ -353,11 +372,11 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
               {/* Micro-metrics & rationale */}
               {!compact && (
                 <div className="mt-1.5 flex flex-wrap items-center justify-between gap-1 text-[11px] text-emerald-100/65">
-                  <span className="leading-snug">{opt.rationale}</span>
+                  <span className="leading-snug">{localizeRationale(opt.rationale, locale)}</span>
                   {(opt.foldEquityPct > 0 || opt.equityWhenCalledPct > 0) && (
                     <span className="font-mono-num text-[10px] text-emerald-200/55 shrink-0">
-                      {opt.foldEquityPct > 0 ? `FE ${opt.foldEquityPct}% · ` : ''}
-                      {opt.equityWhenCalledPct > 0 ? `EqCalled ${opt.equityWhenCalledPct}%` : ''}
+                      {opt.foldEquityPct > 0 ? `${t.foldEqShort(opt.foldEquityPct)} · ` : ''}
+                      {opt.equityWhenCalledPct > 0 ? t.eqCalledShort(opt.equityWhenCalledPct) : ''}
                     </span>
                   )}
                 </div>
@@ -371,11 +390,12 @@ export const CoachPanel: React.FC<CoachPanelProps> = ({
       {!compact && (
         <div className="flex flex-col gap-1 border-t border-emerald-200/10 pt-2 text-[11px] text-emerald-100/70">
           <div>
-            <span className="font-semibold text-amber-300/90">Blockers: </span>
-            {evaluation.blockerNotes[0]}
+            <span className="font-semibold text-amber-300/90">{t.blockersLabel}</span>
+            {localizeBlockerNote(evaluation.blockerNotes[0], locale)}
           </div>
           <div className="text-[10px] text-emerald-200/50">
-            Skill Focus: {SKILL_CATEGORY_LABELS[evaluation.skillCategory]}
+            {t.skillFocusLabel}
+            {localizeSkillCategory(evaluation.skillCategory, locale)}
           </div>
         </div>
       )}

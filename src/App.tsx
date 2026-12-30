@@ -2,6 +2,7 @@ import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import {
   FlaskConical,
   History,
+  Languages,
   Settings2,
   Spade,
   Swords,
@@ -22,6 +23,7 @@ import {
   loadTableConfig,
   saveTableConfig,
 } from './engine/rulesConfig';
+import { UI_STRINGS, useLocale } from './i18n';
 import { DrillsView } from './components/DrillsView';
 import { ReplayView } from './components/ReplayView';
 import { RulesEditorView } from './components/RulesEditorView';
@@ -30,15 +32,17 @@ import { TableView } from './components/TableView';
 
 type TabId = 'table' | 'drills' | 'replay' | 'sandbox' | 'rules';
 
-const TABS: Array<{ id: TabId; label: string; shortLabel: string; icon: React.ReactNode }> = [
-  { id: 'table', label: 'Live Table', shortLabel: 'Table', icon: <Swords className="h-4 w-4" /> },
-  { id: 'drills', label: 'Skill Drills', shortLabel: 'Drills', icon: <Target className="h-4 w-4" /> },
-  { id: 'replay', label: 'Hand Replay', shortLabel: 'Replay', icon: <History className="h-4 w-4" /> },
-  { id: 'sandbox', label: 'Equity Sandbox', shortLabel: 'Sandbox', icon: <FlaskConical className="h-4 w-4" /> },
-  { id: 'rules', label: 'Rules & Config', shortLabel: 'Rules', icon: <Settings2 className="h-4 w-4" /> },
+const TAB_DEFS: Array<{ id: TabId; icon: React.ReactNode }> = [
+  { id: 'table', icon: <Swords className="h-4 w-4" /> },
+  { id: 'drills', icon: <Target className="h-4 w-4" /> },
+  { id: 'replay', icon: <History className="h-4 w-4" /> },
+  { id: 'sandbox', icon: <FlaskConical className="h-4 w-4" /> },
+  { id: 'rules', icon: <Settings2 className="h-4 w-4" /> },
 ];
 
 export default function App() {
+  const { locale, toggleLocale } = useLocale();
+  const t = UI_STRINGS[locale].app;
   const [activeTab, setActiveTab] = useState<TabId>('table');
   const [config, setConfig] = useState<TableConfig>(() => loadTableConfig());
   const [tableState, setTableState] = useState<TableState>(() =>
@@ -121,56 +125,83 @@ export default function App() {
             </div>
             <div className="leading-tight">
               <h1 className="text-sm font-extrabold tracking-tight text-white">
-                Hold&apos;em Edge
+                {t.brand}
               </h1>
               <p className="hidden text-[10px] font-medium text-emerald-200/60 xl:block">
-                NLHE AI Strategy Trainer · On-Device CFR-WASM
+                {t.subtitle}
               </p>
             </div>
           </div>
 
-          {/* Mobile Status Pill (tabs live in thumb-friendly bottom bar below <md) */}
-          <span className="md:hidden rounded-full border border-emerald-400/25 bg-emerald-950/70 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-200">
-            CFR-WASM · On-Device
-          </span>
+          <div className="flex items-center gap-1.5 md:hidden">
+            {/* Mobile Status Pill */}
+            <span className="rounded-full border border-emerald-400/25 bg-emerald-950/70 px-2.5 py-0.5 text-[10px] font-semibold text-emerald-200">
+              {t.mobileBadge}
+            </span>
+            <button
+              id="mobile-lang-toggle"
+              type="button"
+              onClick={toggleLocale}
+              aria-label={t.langToggleAria}
+              className="inline-flex min-h-[28px] items-center gap-1 rounded-full border border-amber-400/40 bg-amber-500/15 px-2 py-0.5 text-[10px] font-bold text-amber-200 hover:bg-amber-500/25 cursor-pointer"
+            >
+              <Languages className="h-3 w-3" />
+              {t.langSwitchLabel}
+            </button>
+          </div>
 
-          {/* Desktop & Landscape 5-Tab Navigation Bar (>= md, fits cleanly inside 844px!) */}
-          <nav
-            aria-label="Primary Navigation"
-            role="tablist"
-            className="hidden md:flex items-center gap-1"
-          >
-            {TABS.map((tab) => {
-              const isActive = activeTab === tab.id;
-              return (
-                <button
-                  key={tab.id}
-                  id={`nav-tab-${tab.id}`}
-                  type="button"
-                  role="tab"
-                  aria-selected={isActive}
-                  aria-current={isActive ? 'page' : undefined}
-                  onClick={() => setActiveTab(tab.id)}
-                  className={`relative inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer lg:px-3.5 ${
-                    isActive
-                      ? 'bg-gradient-to-r from-amber-500/25 to-emerald-500/20 text-amber-200 border border-amber-400/45 shadow-sm'
-                      : 'border border-transparent text-emerald-100/70 hover:bg-white/5 hover:text-white'
-                  }`}
-                >
-                  <span className={isActive ? 'text-amber-300' : 'text-emerald-300/70'}>
-                    {tab.icon}
-                  </span>
-                  <span className="hidden lg:inline">{tab.label}</span>
-                  <span className="lg:hidden">{tab.shortLabel}</span>
-                  {tab.id === 'replay' && archivedReplays.length > 0 && (
-                    <span className="font-mono-num ml-0.5 rounded-full bg-emerald-500/25 px-1.5 py-0.2 text-[10px] font-bold text-emerald-200">
-                      {archivedReplays.length}
+          {/* Desktop & Landscape 5-Tab Navigation Bar + Language Toggle */}
+          <div className="hidden md:flex items-center gap-1.5">
+            <nav
+              aria-label={t.primaryNavAria}
+              role="tablist"
+              className="flex items-center gap-1"
+            >
+              {TAB_DEFS.map((tab) => {
+                const isActive = activeTab === tab.id;
+                const tabText = t.tabs[tab.id];
+                return (
+                  <button
+                    key={tab.id}
+                    id={`nav-tab-${tab.id}`}
+                    type="button"
+                    role="tab"
+                    aria-selected={isActive}
+                    aria-current={isActive ? 'page' : undefined}
+                    onClick={() => setActiveTab(tab.id)}
+                    className={`relative inline-flex min-h-[38px] items-center gap-1.5 whitespace-nowrap rounded-xl px-2.5 py-1.5 text-xs font-semibold transition-all cursor-pointer lg:px-3.5 ${
+                      isActive
+                        ? 'bg-gradient-to-r from-amber-500/25 to-emerald-500/20 text-amber-200 border border-amber-400/45 shadow-sm'
+                        : 'border border-transparent text-emerald-100/70 hover:bg-white/5 hover:text-white'
+                    }`}
+                  >
+                    <span className={isActive ? 'text-amber-300' : 'text-emerald-300/70'}>
+                      {tab.icon}
                     </span>
-                  )}
-                </button>
-              );
-            })}
-          </nav>
+                    <span className="hidden lg:inline">{tabText.label}</span>
+                    <span className="lg:hidden">{tabText.shortLabel}</span>
+                    {tab.id === 'replay' && archivedReplays.length > 0 && (
+                      <span className="font-mono-num ml-0.5 rounded-full bg-emerald-500/25 px-1.5 py-0.2 text-[10px] font-bold text-emerald-200">
+                        {archivedReplays.length}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </nav>
+
+            <button
+              id="lang-toggle-btn"
+              type="button"
+              onClick={toggleLocale}
+              aria-label={t.langToggleAria}
+              title={t.langToggleAria}
+              className="inline-flex min-h-[36px] items-center gap-1 whitespace-nowrap rounded-xl border border-amber-400/35 bg-amber-500/10 px-2.5 py-1 text-xs font-bold text-amber-200 transition-colors hover:border-amber-300 hover:bg-amber-500/20 cursor-pointer"
+            >
+              <Languages className="h-3.5 w-3.5" />
+              {t.langSwitchLabel}
+            </button>
+          </div>
         </div>
       </header>
 
@@ -211,7 +242,7 @@ export default function App() {
 
       {/* AGPL-3.0 §13 Source & Attribution Footer */}
       <footer className="landscape-compact-hide mb-[62px] border-t border-emerald-200/10 bg-[#040d0a]/90 px-4 py-2.5 text-center text-[11px] text-emerald-200/55 md:mb-0">
-        <span>Hold&apos;em Edge · AGPL-3.0-or-later · 100% Client-Side</span>
+        <span>{t.footerLead}</span>
         <span className="mx-1.5 text-emerald-200/30">·</span>
         <a
           href="https://github.com/manyan-chan/poker-training"
@@ -219,7 +250,7 @@ export default function App() {
           rel="noopener noreferrer"
           className="font-semibold text-emerald-300/85 underline decoration-emerald-400/40 underline-offset-2 hover:text-amber-300"
         >
-          Source &amp; WASM Build Instructions
+          {t.footerSource}
         </a>
         <span className="mx-1.5 text-emerald-200/30">·</span>
         <a
@@ -228,18 +259,19 @@ export default function App() {
           rel="noopener noreferrer"
           className="text-emerald-200/75 underline decoration-emerald-400/30 underline-offset-2 hover:text-amber-300"
         >
-          Third-Party Licenses
+          {t.footerLicenses}
         </a>
       </footer>
 
       {/* Native iPhone-Style Fixed Bottom 5-Tab Navigation Bar (< md) */}
       <nav
-        aria-label="Mobile Navigation"
+        aria-label={t.mobileNavAria}
         role="tablist"
         className="safe-bottom fixed inset-x-0 bottom-0 z-50 grid grid-cols-5 border-t border-emerald-200/15 bg-[#061611]/96 backdrop-blur-lg md:hidden"
       >
-        {TABS.map((tab) => {
+        {TAB_DEFS.map((tab) => {
           const isActive = activeTab === tab.id;
+          const tabText = t.tabs[tab.id];
           return (
             <button
               key={tab.id}
@@ -264,7 +296,7 @@ export default function App() {
                   </span>
                 )}
               </span>
-              <span>{tab.shortLabel}</span>
+              <span>{tabText.shortLabel}</span>
             </button>
           );
         })}

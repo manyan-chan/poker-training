@@ -16,6 +16,13 @@ import {
   resetTableConfig,
   sanitizeTableConfig,
 } from '../engine/rulesConfig';
+import {
+  UI_STRINGS,
+  localizeArchetype,
+  localizeBotProfile,
+  localizeEditableRangeLabel,
+  useLocale,
+} from '../i18n';
 
 interface RulesEditorViewProps {
   config: TableConfig;
@@ -48,6 +55,8 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
   onChangeConfig,
   onApplyAndStartTable,
 }) => {
+  const { locale } = useLocale();
+  const t = UI_STRINGS[locale].rules;
   const [savedFlash, setSavedFlash] = useState(false);
 
   const patchConfig = (partial: Partial<TableConfig>) => {
@@ -129,19 +138,16 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
         <div>
           <h2 className="flex items-center gap-2 text-base font-bold text-white">
             <Settings2 className="h-5 w-5 text-amber-400" />
-            Table Rules, Bot Lineup & Strategy Presets
+            {t.headerTitle}
           </h2>
-          <p className="mt-0.5 text-xs text-emerald-200/70">
-            Changes persist automatically in localStorage. Apply to deal a fresh table with your
-            updated structure.
-          </p>
+          <p className="mt-0.5 text-xs text-emerald-200/70">{t.headerSubtitle}</p>
         </div>
 
         <div className="flex items-center gap-2">
           {savedFlash && (
             <span className="inline-flex items-center gap-1 rounded-lg bg-emerald-500/20 px-2.5 py-1 text-xs font-semibold text-emerald-300">
               <Check className="h-3.5 w-3.5" />
-              Saved
+              {t.saved}
             </span>
           )}
           <button
@@ -151,7 +157,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-xl border border-stone-700 bg-stone-900/80 px-3 py-2 text-xs font-semibold text-stone-300 hover:border-rose-400/50 hover:text-white cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            Reset Defaults
+            {t.resetDefaults}
           </button>
           <button
             id="apply-table-config-btn"
@@ -160,7 +166,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
             className="inline-flex items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-4 py-2 text-xs font-bold text-stone-950 shadow-md hover:brightness-105 cursor-pointer"
           >
             <Play className="h-3.5 w-3.5 fill-current" />
-            Apply & Open Table
+            {t.applyOpenTable}
           </button>
         </div>
       </div>
@@ -170,12 +176,12 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
         <div className="panel-jade flex flex-col gap-4 rounded-2xl p-4 sm:p-5">
           <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">
             <Sliders className="h-4 w-4" />
-            Table Format & Stakes
+            {t.formatAndStakes}
           </h3>
 
           {/* Table Size */}
           <div>
-            <label className="text-xs font-semibold text-emerald-100/80">Table Size</label>
+            <label className="text-xs font-semibold text-emerald-100/80">{t.tableSize}</label>
             <div className="mt-1.5 grid grid-cols-3 gap-2">
               {([2, 6, 9] as TableSize[]).map((sz) => (
                 <button
@@ -188,7 +194,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
                       : 'border-emerald-200/15 bg-black/35 text-stone-300 hover:border-emerald-300/40'
                   }`}
                 >
-                  {sz === 2 ? 'Heads-Up (2)' : sz === 6 ? '6-Max' : '9-Max Full Ring'}
+                  {sz === 2 ? t.sizeHU : sz === 6 ? t.size6Max : t.size9Max}
                 </button>
               ))}
             </div>
@@ -196,7 +202,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
 
           {/* Game Format */}
           <div>
-            <label className="text-xs font-semibold text-emerald-100/80">Game Structure</label>
+            <label className="text-xs font-semibold text-emerald-100/80">{t.gameStructure}</label>
             <div className="mt-1.5 grid grid-cols-2 gap-2">
               <button
                 type="button"
@@ -207,7 +213,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
                     : 'border-emerald-200/15 bg-black/35 text-stone-300'
                 }`}
               >
-                Cash Game (Rake)
+                {t.cashGame}
               </button>
               <button
                 type="button"
@@ -224,7 +230,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
                     : 'border-emerald-200/15 bg-black/35 text-stone-300'
                 }`}
               >
-                Tournament (Antes, 0% Rake)
+                {t.tournament}
               </button>
             </div>
           </div>
@@ -233,7 +239,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
           <div>
             <div className="flex items-center justify-between">
               <label className="text-xs font-semibold text-emerald-100/80">
-                Starting Stack Depth
+                {t.startingStack}
               </label>
               <span className="font-mono-num text-xs font-bold text-amber-300">
                 {config.startingStackBB} BB
@@ -260,7 +266,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
           {/* Blinds, Ante, Rake Numeric Inputs */}
           <div className="grid grid-cols-2 gap-3 sm:grid-cols-3">
             <div>
-              <label className="text-[11px] text-emerald-200/70">Small Blind</label>
+              <label className="text-[11px] text-emerald-200/70">{t.smallBlind}</label>
               <input
                 type="number"
                 min={0.5}
@@ -273,7 +279,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
               />
             </div>
             <div>
-              <label className="text-[11px] text-emerald-200/70">Big Blind</label>
+              <label className="text-[11px] text-emerald-200/70">{t.bigBlind}</label>
               <input
                 type="number"
                 min={1}
@@ -286,7 +292,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
               />
             </div>
             <div>
-              <label className="text-[11px] text-emerald-200/70">Ante</label>
+              <label className="text-[11px] text-emerald-200/70">{t.ante}</label>
               <input
                 type="number"
                 min={0}
@@ -299,7 +305,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
               />
             </div>
             <div>
-              <label className="text-[11px] text-emerald-200/70">Cash Rake (%)</label>
+              <label className="text-[11px] text-emerald-200/70">{t.cashRake}</label>
               <input
                 type="number"
                 min={0}
@@ -313,7 +319,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
               />
             </div>
             <div>
-              <label className="text-[11px] text-emerald-200/70">Rake Cap (BB)</label>
+              <label className="text-[11px] text-emerald-200/70">{t.rakeCap}</label>
               <input
                 type="number"
                 min={0}
@@ -332,14 +338,12 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
           <div className="flex flex-col gap-2 border-t border-emerald-200/10 pt-3">
             <h4 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-emerald-200/75">
               <Palette className="h-3.5 w-3.5 text-amber-400" />
-              Deck & Display
+              {t.deckAndDisplay}
             </h4>
             <label className="flex items-center justify-between rounded-xl border border-emerald-200/10 bg-black/30 px-3 py-2 text-xs cursor-pointer">
               <div>
-                <div className="font-semibold text-stone-100">4-Color Deck</div>
-                <div className="text-[11px] text-emerald-200/60">
-                  Blue Diamonds & Green Clubs for instant flush recognition
-                </div>
+                <div className="font-semibold text-stone-100">{t.fourColorTitle}</div>
+                <div className="text-[11px] text-emerald-200/60">{t.fourColorDesc}</div>
               </div>
               <input
                 id="toggle-four-color"
@@ -352,10 +356,8 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
 
             <label className="flex items-center justify-between rounded-xl border border-emerald-200/10 bg-black/30 px-3 py-2 text-xs cursor-pointer">
               <div>
-                <div className="font-semibold text-stone-100">Inline Call/Pot Readout</div>
-                <div className="text-[11px] text-emerald-200/60">
-                  Show quick call amount next to pot pill on Hero&apos;s turn
-                </div>
+                <div className="font-semibold text-stone-100">{t.inlinePotOddsTitle}</div>
+                <div className="text-[11px] text-emerald-200/60">{t.inlinePotOddsDesc}</div>
               </div>
               <input
                 type="checkbox"
@@ -372,7 +374,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
           <div className="flex flex-wrap items-center justify-between gap-2">
             <h3 className="flex items-center gap-1.5 text-xs font-bold uppercase tracking-wider text-amber-300">
               <Users className="h-4 w-4" />
-              AI Opponent Lineup ({botSeatCount} Seats)
+              {t.botLineupTitle(botSeatCount)}
             </h3>
             <div className="flex flex-wrap gap-1.5">
               <button
@@ -380,21 +382,21 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
                 onClick={() => applyLineupPreset('home_rookies')}
                 className="rounded-lg border border-emerald-300/25 bg-emerald-950/60 px-2 py-1 text-[10px] font-semibold text-emerald-200 hover:border-amber-400 cursor-pointer"
               >
-                Home Game Rookies
+                {t.presetRookies}
               </button>
               <button
                 type="button"
                 onClick={() => applyLineupPreset('balanced_regs')}
                 className="rounded-lg border border-emerald-300/25 bg-black/40 px-2 py-1 text-[10px] font-semibold text-stone-200 hover:border-amber-400 cursor-pointer"
               >
-                Balanced Regs
+                {t.presetBalanced}
               </button>
               <button
                 type="button"
                 onClick={() => applyLineupPreset('aggro_sharks')}
                 className="rounded-lg border border-emerald-300/25 bg-black/40 px-2 py-1 text-[10px] font-semibold text-stone-200 hover:border-amber-400 cursor-pointer"
               >
-                Tough Aggro
+                {t.presetAggro}
               </button>
             </div>
           </div>
@@ -403,6 +405,12 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
             {Array.from({ length: botSeatCount }).map((_, idx) => {
               const currentArch = config.botLineup[idx] ?? 'GTO-Balanced';
               const profile = BOT_PROFILES[currentArch];
+              const locProfile = localizeBotProfile(
+                currentArch,
+                profile.tagline,
+                profile.description,
+                locale
+              );
               return (
                 <div
                   key={idx}
@@ -410,11 +418,11 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
                 >
                   <div>
                     <div className="text-xs font-bold text-stone-100">
-                      Seat {idx + 2} Bot ·{' '}
-                      <span className="text-amber-300">{profile.tagline}</span>
+                      {t.seatBot(idx + 2)} ·{' '}
+                      <span className="text-amber-300">{locProfile.tagline}</span>
                     </div>
                     <div className="text-[11px] text-emerald-200/60">
-                      {profile.description}
+                      {locProfile.description}
                     </div>
                   </div>
                   <select
@@ -426,7 +434,7 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
                   >
                     {ARCHETYPES.map((a) => (
                       <option key={a} value={a}>
-                        {a}
+                        {localizeArchetype(a, locale)}
                       </option>
                     ))}
                   </select>
@@ -441,11 +449,12 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
       <div className="panel-jade flex flex-col gap-3 rounded-2xl p-4 sm:p-5">
         <div>
           <h3 className="text-xs font-bold uppercase tracking-wider text-amber-300">
-            Editable Preflop Strategy Range Presets
+            {t.rangesTitle}
           </h3>
           <p className="mt-0.5 text-xs text-emerald-200/65">
-            Customize the baseline RFI and 3-Bet ranges used by the AI Coach and Bots (standard
-            syntax: <code className="font-mono-num text-amber-200">QQ+, ATs+, T9s-76s, A5s:0.5</code>).
+            {t.rangesDescPrefix}
+            <code className="font-mono-num text-amber-200">QQ+, ATs+, T9s-76s, A5s:0.5</code>
+            {t.rangesDescSuffix}
           </p>
         </div>
 
@@ -459,9 +468,11 @@ export const RulesEditorView: React.FC<RulesEditorViewProps> = ({
                 className="flex flex-col gap-1 rounded-xl border border-emerald-200/10 bg-black/30 p-3"
               >
                 <div className="flex items-center justify-between text-xs">
-                  <span className="font-bold text-stone-100">{label}</span>
+                  <span className="font-bold text-stone-100">
+                    {localizeEditableRangeLabel(key, label, locale)}
+                  </span>
                   <span className="font-mono-num text-[11px] font-semibold text-emerald-300">
-                    {stats.pct}% ({stats.combos} combos)
+                    {t.combosTag(stats.pct, stats.combos)}
                   </span>
                 </div>
                 <textarea

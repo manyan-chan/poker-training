@@ -23,6 +23,18 @@ import {
   getLegalActions,
 } from '../engine/game';
 import { BOT_PROFILES, computeHUD } from '../engine/ranges';
+import {
+  UI_STRINGS,
+  localizeActionBadge,
+  localizeActionLabel,
+  localizeArchetype,
+  localizeArchetypeShort,
+  localizeHandLabel,
+  localizePlayerName,
+  localizeStreet,
+  localizeStreetShort,
+  useLocale,
+} from '../i18n';
 import { CoachPanel } from './CoachPanel';
 import { EmptyCardSlot, PlayingCard } from './PlayingCard';
 import { useHybridCoach } from './useHybridCoach';
@@ -120,6 +132,8 @@ export const TableView: React.FC<TableViewProps> = ({
   onResetTable,
   onOpenReplay,
 }) => {
+  const { locale } = useLocale();
+  const t = UI_STRINGS[locale].table;
   const [blindMode, setBlindMode] = useState(false);
   const [sliderAmount, setSliderAmount] = useState<number>(0);
   const [isPortraitMobile, setIsPortraitMobile] = useState<boolean>(() =>
@@ -229,7 +243,7 @@ export const TableView: React.FC<TableViewProps> = ({
       { label: '1/3', target: hero.currentBet + legal.callAmount + basePot * 0.33 },
       { label: '1/2', target: hero.currentBet + legal.callAmount + basePot * 0.5 },
       { label: '2/3', target: hero.currentBet + legal.callAmount + basePot * 0.66 },
-      { label: 'Pot', target: hero.currentBet + legal.callAmount + basePot * 1.0 },
+      { label: t.potSizingPreset, target: hero.currentBet + legal.callAmount + basePot * 1.0 },
     ];
     return candidates
       .map((c) => ({
@@ -239,7 +253,7 @@ export const TableView: React.FC<TableViewProps> = ({
         ),
       }))
       .filter((c, i, arr) => i === 0 || Math.abs(c.value - arr[i - 1].value) >= bb * 0.25);
-  }, [isHeroTurn, legal, tableState.pot, hero.currentBet, bb]);
+  }, [isHeroTurn, legal, tableState.pot, hero.currentBet, bb, t.potSizingPreset]);
 
   const optimalGameAction = !blindMode ? liveEval?.bestAction?.gameAction : null;
   const heroNetHandChips = tableState.handOver
@@ -262,14 +276,14 @@ export const TableView: React.FC<TableViewProps> = ({
             #{tableState.handNumber}
           </span>
           <span className="rounded-md bg-black/35 px-2 py-0.5 font-medium text-stone-300">
-            {tableState.config.tableSize}-Max
+            {t.tableSizeMax(tableState.config.tableSize)}
           </span>
           <span className="font-mono-num text-emerald-200/70">
             {tableState.config.smallBlind}/{tableState.config.bigBlind}
             {tableState.config.ante > 0 ? ` (${tableState.config.ante})` : ''}
           </span>
           <span className="hidden sm:inline-block rounded-md bg-amber-500/15 px-2 py-0.5 text-[11px] font-semibold uppercase tracking-wide text-amber-300">
-            {tableState.street}
+            {localizeStreet(tableState.street, locale)}
           </span>
         </div>
 
@@ -286,19 +300,19 @@ export const TableView: React.FC<TableViewProps> = ({
             }`}
           >
             {blindMode ? <EyeOff className="h-3.5 w-3.5" /> : <Eye className="h-3.5 w-3.5" />}
-            <span>{blindMode ? 'Blind Mode' : 'AI Coach HUD'}</span>
+            <span>{blindMode ? t.blindMode : t.coachHudMode}</span>
           </button>
 
           <button
             id="reset-table-btn"
             type="button"
-            aria-label="Reset stacks and start fresh session"
+            aria-label={t.resetTitle}
             onClick={onResetTable}
-            title="Reset stacks and start fresh session"
+            title={t.resetTitle}
             className="inline-flex min-h-[38px] min-w-[38px] items-center justify-center gap-1 rounded-lg border border-stone-700/80 bg-stone-900/70 px-2.5 py-1.5 text-xs font-medium text-stone-300 hover:border-stone-500 hover:text-white cursor-pointer"
           >
             <RotateCcw className="h-3.5 w-3.5" />
-            <span className="hidden sm:inline">Reset</span>
+            <span className="hidden sm:inline">{t.resetShort}</span>
           </button>
         </div>
       </div>
@@ -328,10 +342,10 @@ export const TableView: React.FC<TableViewProps> = ({
                 {/* Subtle Felt Watermark */}
                 <div className="pointer-events-none absolute inset-0 flex flex-col items-center justify-center opacity-15 select-none">
                   <span className="text-[10px] sm:text-xs font-bold uppercase tracking-[0.35em] text-amber-200">
-                    HOLD&apos;EM EDGE
+                    {t.feltBrand}
                   </span>
                   <span className="text-[8px] sm:text-[9px] uppercase tracking-[0.25em] text-emerald-100">
-                    NO-LIMIT TEXAS HOLD&apos;EM
+                    {t.feltSubtitle}
                   </span>
                 </div>
 
@@ -341,7 +355,7 @@ export const TableView: React.FC<TableViewProps> = ({
                   <div className="flex items-center gap-1.5 whitespace-nowrap rounded-full border border-amber-400/40 bg-black/70 px-3 py-1 shadow-lg backdrop-blur-sm">
                     <span className="h-2 w-2 shrink-0 rounded-full bg-gradient-to-tr from-amber-500 to-yellow-200 ring-2 ring-amber-400/30" />
                     <span className="text-[10px] font-semibold uppercase tracking-wider text-amber-200/80">
-                      Pot
+                      {t.pot}
                     </span>
                     <span className="font-mono-num text-xs sm:text-sm font-bold text-amber-300">
                       {potBB.toFixed(1)} BB
@@ -351,7 +365,7 @@ export const TableView: React.FC<TableViewProps> = ({
                       legal.callAmount > 0 &&
                       !isPortraitMobile && (
                         <span className="font-mono-num border-l border-amber-300/25 pl-2 text-[10px] text-emerald-200/85">
-                          Call {(legal.callAmount / bb).toFixed(1)} BB
+                          {t.call} {(legal.callAmount / bb).toFixed(1)} BB
                         </span>
                       )}
                   </div>
@@ -384,12 +398,7 @@ export const TableView: React.FC<TableViewProps> = ({
                     p.hud,
                     p.archetype !== 'Hero' ? BOT_PROFILES[p.archetype] : undefined
                   );
-                  const shortArch =
-                    p.archetype === 'Calling Station'
-                      ? 'Station'
-                      : p.archetype === 'GTO-Balanced'
-                      ? 'GTO'
-                      : p.archetype;
+                  const shortArch = localizeArchetypeShort(p.archetype, locale);
                   const showBotCards =
                     !p.isHero &&
                     tableState.handOver &&
@@ -443,7 +452,7 @@ export const TableView: React.FC<TableViewProps> = ({
 
                         {/* Seat Nameplate & Stack */}
                         <div
-                          title={!p.isHero ? `${p.name} · ${p.archetype}` : undefined}
+                          title={!p.isHero ? `${p.name} · ${localizeArchetype(p.archetype, locale)}` : undefined}
                           className={`relative rounded-xl border text-center backdrop-blur-md transition-all ${
                             isPortraitMobile
                               ? 'min-w-[82px] px-1.5 py-1'
@@ -461,7 +470,7 @@ export const TableView: React.FC<TableViewProps> = ({
                           {/* Dealer Button */}
                           {isDealer && (
                             <span
-                              title="Dealer Button"
+                              title={t.dealerButton}
                               className="absolute -right-2 -top-2 flex h-5 w-5 items-center justify-center rounded-full border border-amber-200 bg-gradient-to-br from-amber-300 to-amber-500 text-[10px] font-black text-stone-950 shadow-md"
                             >
                               D
@@ -473,7 +482,7 @@ export const TableView: React.FC<TableViewProps> = ({
                               {p.position}
                             </span>
                             <span className="truncate max-w-[56px] sm:max-w-[72px] text-[10px] sm:text-[11px] font-semibold text-stone-100">
-                              {p.isHero ? 'Hero' : p.name}
+                              {p.isHero ? t.hero : p.name}
                             </span>
                           </div>
 
@@ -501,7 +510,7 @@ export const TableView: React.FC<TableViewProps> = ({
                               p.lastActionKind
                             )}`}
                           >
-                            {p.lastActionLabel}
+                            {localizeActionBadge(p.lastActionLabel, locale)}
                           </div>
                         )}
                       </div>
@@ -522,15 +531,18 @@ export const TableView: React.FC<TableViewProps> = ({
                         <div className="min-w-0">
                           <div className="truncate text-sm font-bold text-stone-100">
                             {tableState.payouts[0]
-                              ? `${tableState.payouts[0].playerName} wins ${(
-                                  tableState.payouts[0].amountWon / bb
-                                ).toFixed(1)} BB`
-                              : 'Hand Complete'}
+                              ? t.winsPot(
+                                  localizePlayerName(tableState.payouts[0].playerName, locale),
+                                  (tableState.payouts[0].amountWon / bb).toFixed(1)
+                                )
+                              : t.handComplete}
                           </div>
                           <div className="truncate text-xs text-emerald-200/75">
-                            {tableState.payouts[0]?.handLabel}
+                            {tableState.payouts[0]?.handLabel
+                              ? localizeHandLabel(tableState.payouts[0].handLabel, locale)
+                              : ''}
                             {tableState.rakeCollected > 0
-                              ? ` · Rake ${(tableState.rakeCollected / bb).toFixed(2)} BB`
+                              ? ` · ${t.rakeLabel((tableState.rakeCollected / bb).toFixed(2))}`
                               : ''}
                           </div>
                         </div>
@@ -555,7 +567,7 @@ export const TableView: React.FC<TableViewProps> = ({
                         className="flex min-h-[42px] flex-1 items-center justify-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-3.5 py-2 text-xs font-bold text-stone-950 shadow-md hover:brightness-105 active:scale-[0.98] cursor-pointer"
                       >
                         <Play className="h-3.5 w-3.5 fill-current" />
-                        Next Hand
+                        {t.nextHand}
                       </button>
                       <button
                         id="review-replay-btn"
@@ -564,7 +576,7 @@ export const TableView: React.FC<TableViewProps> = ({
                         className="flex min-h-[42px] items-center justify-center gap-1.5 rounded-xl border border-emerald-400/35 bg-emerald-900/60 px-3.5 py-2 text-xs font-semibold text-emerald-100 hover:bg-emerald-800/70 cursor-pointer"
                       >
                         <History className="h-3.5 w-3.5" />
-                        Replay
+                        {t.replay}
                       </button>
                     </div>
                   </div>
@@ -582,9 +594,9 @@ export const TableView: React.FC<TableViewProps> = ({
                   <div className="landscape-compact-hide flex flex-wrap items-center justify-between gap-2 rounded-xl border border-emerald-400/25 bg-emerald-950/60 px-2.5 py-1.5 text-xs">
                     <div className="flex flex-wrap items-center gap-1.5">
                       <Sparkles className="h-3.5 w-3.5 text-amber-400 shrink-0" />
-                      <span className="text-emerald-200/80">Coach:</span>
+                      <span className="text-emerald-200/80">{t.coachLabel}</span>
                       <span className="font-bold text-amber-300">
-                        {liveEval.bestAction.label}
+                        {localizeActionLabel(liveEval.bestAction.label, locale)}
                       </span>
                       <span className="font-mono-num text-emerald-300">
                         ({liveEval.bestAction.evBB >= 0 ? '+' : ''}
@@ -597,7 +609,7 @@ export const TableView: React.FC<TableViewProps> = ({
                       className="inline-flex min-h-[34px] items-center gap-1 rounded-lg bg-amber-400/20 px-2.5 py-1 text-[11px] font-bold text-amber-200 hover:bg-amber-400/30 cursor-pointer"
                     >
                       <Zap className="h-3 w-3" />
-                      Follow Coach
+                      {t.followCoach}
                     </button>
                   </div>
                 )}
@@ -625,14 +637,14 @@ export const TableView: React.FC<TableViewProps> = ({
                         onClick={() => setSliderAmount(legal.maxBetOrRaiseTo)}
                         className="min-h-[36px] rounded-lg border border-rose-400/35 bg-rose-500/15 px-2.5 py-1 text-xs font-semibold text-rose-200 hover:bg-rose-500/25 cursor-pointer"
                       >
-                        All-In
+                        {t.allInPreset}
                       </button>
                     </div>
 
                     <div className="flex flex-1 items-center gap-2.5 py-0.5">
                       <input
                         type="range"
-                        aria-label="Bet or Raise sizing"
+                        aria-label={t.betSliderAria}
                         className="poker-slider flex-1"
                         min={legal.minBetOrRaiseTo}
                         max={legal.maxBetOrRaiseTo}
@@ -667,7 +679,7 @@ export const TableView: React.FC<TableViewProps> = ({
                           : 'border-rose-500/35 bg-rose-950/50 text-rose-200 hover:bg-rose-900/60'
                       }`}
                     >
-                      Fold
+                      {t.fold}
                     </button>
                   )}
 
@@ -682,7 +694,7 @@ export const TableView: React.FC<TableViewProps> = ({
                           : 'border-sky-400/35 bg-sky-950/55 text-sky-100 hover:bg-sky-900/70'
                       }`}
                     >
-                      Check
+                      {t.check}
                     </button>
                   )}
 
@@ -697,7 +709,7 @@ export const TableView: React.FC<TableViewProps> = ({
                           : 'border-emerald-400/40 bg-emerald-800/60 text-emerald-100 hover:bg-emerald-700/75'
                       }`}
                     >
-                      Call{' '}
+                      {t.callBtn}{' '}
                       <span className="font-mono-num">
                         {(legal.callAmount / bb).toFixed(1)}
                       </span>
@@ -727,10 +739,10 @@ export const TableView: React.FC<TableViewProps> = ({
                       }`}
                     >
                       {sliderAmount >= legal.maxBetOrRaiseTo - 0.01
-                        ? 'All-In '
+                        ? `${t.allInBtn} `
                         : legal.canBet
-                        ? 'Bet '
-                        : 'Raise '}
+                        ? `${t.betBtn} `
+                        : `${t.raiseBtn} `}
                       <span className="font-mono-num">{(sliderAmount / bb).toFixed(1)}</span>
                     </button>
                   )}
@@ -740,14 +752,18 @@ export const TableView: React.FC<TableViewProps> = ({
               <div className="flex items-center justify-between gap-2 text-xs text-emerald-200/70">
                 <span>
                   {tableState.handOver
-                    ? 'Hand settled — deal next hand or review in Replay.'
-                    : `Action on ${
+                    ? t.handSettled
+                    : t.actionOn(
                         tableState.activeSeatIndex !== null
-                          ? `${tableState.players[tableState.activeSeatIndex]?.name} (${
-                              tableState.players[tableState.activeSeatIndex]?.position
-                            })`
-                          : '...'
-                      }`}
+                          ? localizePlayerName(
+                              tableState.players[tableState.activeSeatIndex]?.name ?? '...',
+                              locale
+                            )
+                          : '...',
+                        tableState.activeSeatIndex !== null
+                          ? tableState.players[tableState.activeSeatIndex]?.position ?? ''
+                          : ''
+                      )}
                 </span>
                 {tableState.handOver && (
                   <button
@@ -755,7 +771,7 @@ export const TableView: React.FC<TableViewProps> = ({
                     onClick={onNextHand}
                     className="min-h-[40px] shrink-0 rounded-lg bg-amber-400 px-3.5 py-1.5 text-xs font-bold text-stone-950 hover:bg-amber-300 cursor-pointer"
                   >
-                    Next Hand
+                    {t.nextHand}
                   </button>
                 )}
               </div>
@@ -768,7 +784,7 @@ export const TableView: React.FC<TableViewProps> = ({
           <div className="flex flex-col gap-3">
             <CoachPanel
               evaluation={liveEval}
-              title="Live AI Coach HUD"
+              title={t.coachTitle}
               onSelectAction={isHeroTurn ? handleCoachQuickAction : undefined}
               cfrLoading={cfrLoading}
               cfrElapsedMs={cfrElapsedMs}
@@ -782,13 +798,13 @@ export const TableView: React.FC<TableViewProps> = ({
             {/* Compact Live Action Feed */}
             <div className="panel-jade rounded-2xl p-3.5">
               <div className="mb-2 flex items-center justify-between text-[11px] font-bold uppercase tracking-wider text-emerald-200/70">
-                <span>Hand Action Feed</span>
+                <span>{t.actionFeedTitle}</span>
                 <span className="font-mono-num text-emerald-300/70">
-                  {tableState.actionLog.length} actions
+                  {t.actionFeedCount(tableState.actionLog.length)}
                 </span>
               </div>
               <div
-                aria-label="Hand action history"
+                aria-label={t.actionFeedAria}
                 className="max-h-40 space-y-1 overflow-y-auto pr-1 text-xs"
               >
                 {(() => {
@@ -800,17 +816,17 @@ export const TableView: React.FC<TableViewProps> = ({
                     >
                       <div className="flex items-center gap-1.5 truncate">
                         <span className="text-[10px] uppercase text-emerald-300/60">
-                          {entry.street.slice(0, 3)}
+                          {localizeStreetShort(entry.street, locale)}
                         </span>
                         <span className="font-semibold text-stone-200">
-                          {entry.playerName}
+                          {localizePlayerName(entry.playerName, locale)}
                         </span>
                         <span className="text-[10px] text-amber-300/80">
                           ({entry.position})
                         </span>
                       </div>
                       <span className="font-mono-num text-[11px] font-semibold text-emerald-200">
-                        {entry.label}
+                        {localizeActionBadge(entry.label, locale)}
                       </span>
                     </div>
                   ));

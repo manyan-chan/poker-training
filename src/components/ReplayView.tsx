@@ -11,11 +11,19 @@ import {
 } from 'lucide-react';
 import {
   DecisionGrade,
-  SKILL_CATEGORY_LABELS,
   SkillCategory,
   computeAccuracyScore,
 } from '../engine/coach';
 import { HandReplayRecord, HeroDecisionRecord } from '../engine/game';
+import {
+  UI_STRINGS,
+  localizeActionLabel,
+  localizeArchetype,
+  localizeSkillCategory,
+  localizeStreet,
+  localizeSummary,
+  useLocale,
+} from '../i18n';
 import { CoachPanel, GRADE_COLORS } from './CoachPanel';
 import { EmptyCardSlot, PlayingCard } from './PlayingCard';
 
@@ -37,6 +45,9 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
   onClearArchive,
   onGoToTable,
 }) => {
+  const { locale } = useLocale();
+  const t = UI_STRINGS[locale].replay;
+
   const allHands = useMemo(() => {
     const list: HandReplayRecord[] = [];
     if (currentHandReplay && currentHandReplay.decisions.length > 0) {
@@ -118,17 +129,14 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
       <div className="mx-auto flex max-w-2xl flex-col items-center justify-center px-4 py-16 text-center">
         <div className="panel-jade flex flex-col items-center gap-3 rounded-3xl p-8">
           <History className="h-10 w-10 text-amber-400" />
-          <h2 className="text-lg font-bold text-white">No Hand Replays Recorded Yet</h2>
-          <p className="text-sm text-emerald-100/70">
-            Play hands on the Live Table (in HUD or Blind Test mode) — every Hero decision is
-            automatically graded in BB EV and archived here (last 20 hands saved locally).
-          </p>
+          <h2 className="text-lg font-bold text-white">{t.emptyTitle}</h2>
+          <p className="text-sm text-emerald-100/70">{t.emptyDesc}</p>
           <button
             type="button"
             onClick={onGoToTable}
             className="mt-2 rounded-xl bg-amber-400 px-5 py-2.5 text-xs font-bold text-stone-950 hover:bg-amber-300 cursor-pointer"
           >
-            Play a Hand on Live Table
+            {t.emptyCta}
           </button>
         </div>
       </div>
@@ -144,7 +152,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
             htmlFor="replay-hand-select"
             className="text-xs font-semibold text-emerald-200/75"
           >
-            Scope:
+            {t.scopeLabel}
           </label>
           <select
             id="replay-hand-select"
@@ -156,13 +164,19 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
             className="min-h-[40px] max-w-full rounded-xl border border-emerald-300/25 bg-black/45 px-3 py-1.5 text-xs font-semibold text-stone-100 focus:border-amber-400 focus:outline-none"
           >
             <option value="all">
-              All Archived Hands ({allHands.length} hands · {allHands.reduce((s, h) => s + h.decisions.length, 0)} decisions)
+              {t.allHandsOption(
+                allHands.length,
+                allHands.reduce((s, h) => s + h.decisions.length, 0)
+              )}
             </option>
             {allHands.map((h) => (
               <option key={h.id} value={h.id}>
-                Hand #{h.handNumber} ({h.heroPosition}) · {h.accuracyScore}% Acc ·{' '}
-                {h.netResultBB >= 0 ? '+' : ''}
-                {h.netResultBB.toFixed(1)} BB
+                {t.handOption(
+                  h.handNumber,
+                  h.heroPosition,
+                  h.accuracyScore,
+                  `${h.netResultBB >= 0 ? '+' : ''}${h.netResultBB.toFixed(1)}`
+                )}
               </option>
             ))}
           </select>
@@ -182,7 +196,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
             }`}
           >
             <Filter className="h-3.5 w-3.5" />
-            Blunders Only (B/C/D)
+            {t.blundersOnly}
           </button>
         </div>
 
@@ -193,7 +207,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
             className="inline-flex items-center gap-1 rounded-lg border border-stone-700/80 bg-stone-900/70 px-2.5 py-1.5 text-xs text-stone-400 hover:border-rose-400/40 hover:text-rose-300 cursor-pointer"
           >
             <Trash2 className="h-3.5 w-3.5" />
-            Clear Archive
+            {t.clearArchive}
           </button>
         )}
       </div>
@@ -204,20 +218,20 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
         <div className="panel-jade flex flex-col justify-between gap-3 rounded-2xl p-4">
           <div className="flex items-center justify-between">
             <span className="text-xs font-bold uppercase tracking-wider text-emerald-200/65">
-              Accuracy & EV Leak
+              {t.accuracyAndLeak}
             </span>
             <BarChart3 className="h-4 w-4 text-amber-400" />
           </div>
           <div className="grid grid-cols-2 gap-3">
             <div>
-              <div className="text-[11px] text-emerald-200/60">Accuracy Score</div>
+              <div className="text-[11px] text-emerald-200/60">{t.accuracyScore}</div>
               <div className="font-mono-num text-3xl font-extrabold text-emerald-300">
                 {summary.accuracy}
                 <span className="text-sm font-medium text-emerald-200/60">/100</span>
               </div>
             </div>
             <div>
-              <div className="text-[11px] text-emerald-200/60">Total EV Lost</div>
+              <div className="text-[11px] text-emerald-200/60">{t.totalEvLost}</div>
               <div className="font-mono-num text-3xl font-extrabold text-rose-300">
                 -{summary.totalEvLoss.toFixed(2)}
                 <span className="text-xs font-semibold text-rose-200/70"> BB</span>
@@ -225,14 +239,14 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
             </div>
           </div>
           <div className="text-[11px] text-emerald-200/60">
-            Based on {scopeDecisions.length} Hero decision{scopeDecisions.length === 1 ? '' : 's'}
+            {t.basedOnDecisions(scopeDecisions.length)}
           </div>
         </div>
 
         {/* Grade Distribution */}
         <div className="panel-jade flex flex-col justify-between gap-2.5 rounded-2xl p-4">
           <span className="text-xs font-bold uppercase tracking-wider text-emerald-200/65">
-            Grade Distribution (S–D)
+            {t.gradeDistribution}
           </span>
           <div className="grid grid-cols-5 gap-2">
             {GRADES.map((g) => (
@@ -247,15 +261,13 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
               </div>
             ))}
           </div>
-          <div className="text-[11px] text-emerald-200/60">
-            S/A = optimal to minor leak · B/C/D = actionable study spots
-          </div>
+          <div className="text-[11px] text-emerald-200/60">{t.gradeDistHint}</div>
         </div>
 
         {/* 4-Category Leak Breakdown */}
         <div className="panel-jade flex flex-col gap-2 rounded-2xl p-4">
           <span className="text-xs font-bold uppercase tracking-wider text-emerald-200/65">
-            4-Category Leak Diagnosis
+            {t.fourCategoryTitle}
           </span>
           <div className="space-y-2">
             {SKILL_CATS.map((cat) => {
@@ -268,7 +280,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
                 <div key={cat} className="space-y-1">
                   <div className="flex items-center justify-between text-[11px]">
                     <span className="truncate text-stone-200 font-medium">
-                      {SKILL_CATEGORY_LABELS[cat]}
+                      {localizeSkillCategory(cat, locale)}
                     </span>
                     <span className="font-mono-num text-rose-300 shrink-0 ml-2">
                       -{st.evLoss.toFixed(2)} BB ({st.count})
@@ -304,18 +316,23 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
                 <div>
                   <div className="flex flex-wrap items-center gap-1.5 text-sm font-bold text-white">
                     <span>
-                      Hand #{activeDecision.handNumber} ·{' '}
-                      <span className="uppercase text-amber-300">{activeDecision.street}</span>
+                      #{activeDecision.handNumber} ·{' '}
+                      <span className="uppercase text-amber-300">
+                        {localizeStreet(activeDecision.street, locale)}
+                      </span>
                     </span>
                     <span className="rounded bg-black/45 px-1.5 py-0.5 text-[10px] font-semibold text-emerald-200/80 border border-emerald-300/20">
                       {activeDecision.engineSource === 'cfr-wasm'
-                        ? 'Solver-Approx. CFR'
-                        : 'Heuristic EV'}
+                        ? t.engineCfrShort
+                        : t.engineHeurShort}
                     </span>
                   </div>
                   <div className="text-xs text-emerald-200/70">
-                    Hero ({activeDecision.heroPosition}) vs {activeDecision.villainPosition} (
-                    {activeDecision.villainArchetype})
+                    {t.heroVsVillain(
+                      activeDecision.heroPosition,
+                      activeDecision.villainPosition,
+                      localizeArchetype(activeDecision.villainArchetype, locale)
+                    )}
                   </div>
                 </div>
               </div>
@@ -323,7 +340,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
               <div className="flex items-center gap-1.5">
                 <button
                   type="button"
-                  aria-label="Previous decision"
+                  aria-label={t.prevDecisionAria}
                   disabled={safeIdx <= 0}
                   onClick={() => setStepIndex((i) => Math.max(0, i - 1))}
                   className="rounded-lg border border-emerald-200/20 bg-black/40 p-1.5 text-stone-200 hover:border-amber-400 disabled:opacity-35 cursor-pointer"
@@ -335,7 +352,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
                 </span>
                 <button
                   type="button"
-                  aria-label="Next decision"
+                  aria-label={t.nextDecisionAria}
                   disabled={safeIdx >= filteredDecisions.length - 1}
                   onClick={() =>
                     setStepIndex((i) => Math.min(filteredDecisions.length - 1, i + 1))
@@ -351,15 +368,15 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
             <div className="felt-surface felt-inner-ring flex flex-col items-center gap-4 rounded-2xl p-4 sm:p-5">
               <div className="flex flex-wrap items-center justify-center gap-2 text-xs">
                 <span className="font-mono-num rounded-full bg-black/55 px-3 py-1 font-bold text-amber-300 border border-amber-400/35">
-                  Pot: {activeDecision.pot.toFixed(1)}
+                  {t.potLabel(activeDecision.pot.toFixed(1))}
                 </span>
                 {activeDecision.toCall > 0 && (
                   <span className="font-mono-num rounded-full bg-black/55 px-3 py-1 font-semibold text-rose-200 border border-rose-400/30">
-                    To Call: {activeDecision.toCall.toFixed(1)}
+                    {t.toCallLabel(activeDecision.toCall.toFixed(1))}
                   </span>
                 )}
                 <span className="font-mono-num rounded-full bg-black/55 px-3 py-1 text-emerald-200 border border-emerald-400/25">
-                  Stack: {activeDecision.heroStack.toFixed(1)}
+                  {t.stackLabel(activeDecision.heroStack.toFixed(1))}
                 </span>
               </div>
 
@@ -410,40 +427,41 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
                   ) : (
                     <AlertTriangle className="h-4 w-4 text-rose-400" />
                   )}
-                  Hero Action
+                  {t.heroAction}
                 </div>
                 <div className="mt-1 text-base font-bold text-white">
-                  {activeDecision.heroActionLabel}
+                  {localizeActionLabel(activeDecision.heroActionLabel, locale)}
                 </div>
                 <div className="font-mono-num mt-0.5 text-xs text-rose-300">
-                  EV Loss: -{activeDecision.evLossBB.toFixed(2)} BB
+                  {t.evLossLabel(activeDecision.evLossBB.toFixed(2))}
                 </div>
               </div>
 
               <div className="rounded-xl border border-emerald-400/40 bg-emerald-500/12 p-3.5">
                 <div className="flex items-center gap-1.5 text-[11px] font-bold uppercase tracking-wider text-emerald-300">
                   <CheckCircle2 className="h-4 w-4" />
-                  Coach Optimal
+                  {t.coachOptimal}
                 </div>
                 <div className="mt-1 text-base font-bold text-emerald-100">
-                  {activeDecision.evaluation.bestAction.label}
+                  {localizeActionLabel(activeDecision.evaluation.bestAction.label, locale)}
                 </div>
                 <div className="font-mono-num mt-0.5 text-xs text-emerald-300">
-                  Est. EV: {activeDecision.evaluation.bestAction.evBB >= 0 ? '+' : ''}
-                  {activeDecision.evaluation.bestAction.evBB.toFixed(2)} BB
+                  {t.estEvLabel(
+                    `${activeDecision.evaluation.bestAction.evBB >= 0 ? '+' : ''}${activeDecision.evaluation.bestAction.evBB.toFixed(2)}`
+                  )}
                 </div>
               </div>
             </div>
 
             <div className="rounded-xl border border-emerald-200/10 bg-black/30 p-3 text-xs leading-relaxed text-emerald-100/85">
-              {activeDecision.evaluation.summary}
+              {localizeSummary(activeDecision.evaluation.summary, locale)}
             </div>
           </div>
 
           {/* Full Coach Panel for this decision */}
           <CoachPanel
             evaluation={activeDecision.evaluation}
-            title="Decision EV Breakdown"
+            title={t.breakdownTitle}
             gradeBadge={{
               grade: activeDecision.grade,
               evLossBB: activeDecision.evLossBB,
@@ -452,8 +470,7 @@ export const ReplayView: React.FC<ReplayViewProps> = ({
         </div>
       ) : (
         <div className="panel-jade rounded-2xl p-8 text-center text-sm text-emerald-200/75">
-          No blunders found in this scope — great discipline! Disable &ldquo;Blunders Only&rdquo; to
-          inspect all decisions.
+          {t.noBlunders}
         </div>
       )}
     </div>

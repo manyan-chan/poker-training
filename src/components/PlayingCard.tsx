@@ -1,5 +1,6 @@
 import React from 'react';
 import { Card, RANK_TO_CHAR, SUIT_SYMBOLS, Suit } from '../engine/cards';
+import { UI_STRINGS, useLocale } from '../i18n';
 
 export type CardSize = 'xs' | 'sm' | 'md' | 'lg' | 'table' | 'hero';
 
@@ -88,6 +89,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
   onClick,
   className = '',
 }) => {
+  const { locale } = useLocale();
   const sz = SIZE_CLASSES[size];
   const interactive = onClick ? 'cursor-pointer hover:-translate-y-0.5 active:scale-95 transition-transform' : '';
   const anim = animate ? 'animate-card-deal' : '';
@@ -100,7 +102,7 @@ export const PlayingCard: React.FC<PlayingCardProps> = ({
     return (
       <div
         onClick={onClick}
-        aria-label="Face-down card"
+        aria-label={UI_STRINGS[locale].card.faceDownAria}
         className={`relative select-none overflow-hidden border border-amber-300/40 bg-[#0a2d21] ${sz.box} ${ring} ${dim} ${interactive} ${anim} ${className}`}
       >
         <div

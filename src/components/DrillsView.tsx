@@ -11,7 +11,6 @@ import {
 } from 'lucide-react';
 import { CoachActionOption, DecisionGradeResult, gradeDecision } from '../engine/coach';
 import {
-  DRILL_TRACK_INFO,
   DrillDifficulty,
   DrillScenario,
   DrillStats,
@@ -22,6 +21,16 @@ import {
   recordDrillAttempt,
   resetDrillStats,
 } from '../engine/drills';
+import {
+  UI_STRINGS,
+  localizeActionLabel,
+  localizeArchetype,
+  localizeDifficulty,
+  localizeDrillContent,
+  localizeDrillTrack,
+  localizeStreet,
+  useLocale,
+} from '../i18n';
 import { CoachPanel, GRADE_COLORS } from './CoachPanel';
 import { EmptyCardSlot, PlayingCard } from './PlayingCard';
 import { useHybridCoach } from './useHybridCoach';
@@ -39,6 +48,8 @@ const DIFFICULTY_BADGES: Record<DrillDifficulty, string> = {
 const ALL_TRACKS: DrillTrack[] = ['preflop', 'postflop_cbet', 'defense'];
 
 export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
+  const { locale } = useLocale();
+  const t = UI_STRINGS[locale].drills;
   const [mode, setMode] = useState<'procedural' | 'curated'>('procedural');
   const [selectedTrack, setSelectedTrack] = useState<DrillTrack | 'all'>('all');
   const [curatedIdx, setCuratedIdx] = useState(0);
@@ -64,6 +75,11 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
         : selectedTrack;
     return generateProceduralDrill(trackForProc, procSeed);
   }, [mode, curatedList, curatedIdx, selectedTrack, procSeed]);
+
+  const locDrill = useMemo(
+    () => localizeDrillContent(activeDrill, locale),
+    [activeDrill, locale]
+  );
 
   // Only upgrade with solver-approximated CFR AFTER the user answers so buttons never shift mid-tap
   // and grading stays 100% deterministic against the frozen drill evaluation.
@@ -157,7 +173,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
               }`}
             >
               <Shuffle className="h-3.5 w-3.5" />
-              Infinite Random
+              {t.infiniteRandom}
             </button>
             <button
               id="drill-mode-curated"
@@ -170,7 +186,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
               }`}
             >
               <BookOpen className="h-3.5 w-3.5" />
-              Curated Library ({curatedList.length})
+              {t.curatedLibrary(curatedList.length)}
             </button>
           </div>
 
@@ -185,20 +201,20 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                   : 'border-emerald-200/15 bg-black/30 text-emerald-100/65 hover:text-white'
               }`}
             >
-              All Tracks
+              {t.allTracks}
             </button>
-            {ALL_TRACKS.map((t) => (
+            {ALL_TRACKS.map((tr) => (
               <button
-                key={t}
+                key={tr}
                 type="button"
-                onClick={() => handleSelectTrack(t)}
+                onClick={() => handleSelectTrack(tr)}
                 className={`rounded-lg border px-2.5 py-1 text-xs font-semibold cursor-pointer ${
-                  selectedTrack === t
+                  selectedTrack === tr
                     ? 'border-emerald-400/55 bg-emerald-500/20 text-emerald-200'
                     : 'border-emerald-200/15 bg-black/30 text-emerald-100/65 hover:text-white'
                 }`}
               >
-                {DRILL_TRACK_INFO[t].shortTitle}
+                {localizeDrillTrack(tr, locale).shortTitle}
               </button>
             ))}
           </div>
@@ -209,7 +225,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
           <div className="flex items-center gap-1.5">
             <Flame className="h-4 w-4 text-amber-400" />
             <div>
-              <div className="text-[10px] uppercase text-emerald-200/55">Streak</div>
+              <div className="text-[10px] uppercase text-emerald-200/55">{t.streak}</div>
               <div className="font-mono-num text-sm font-bold text-amber-300">
                 {stats.currentStreak}
                 <span className="text-[10px] text-emerald-200/50"> / {stats.bestStreak}</span>
@@ -219,7 +235,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
           <div className="flex items-center gap-1.5">
             <Award className="h-4 w-4 text-emerald-400" />
             <div>
-              <div className="text-[10px] uppercase text-emerald-200/55">S/A Rate</div>
+              <div className="text-[10px] uppercase text-emerald-200/55">{t.saRate}</div>
               <div className="font-mono-num text-sm font-bold text-emerald-300">
                 {accuracyPct}%
                 <span className="text-[10px] text-emerald-200/50"> ({stats.totalAttempts})</span>
@@ -229,8 +245,8 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
           {stats.totalAttempts > 0 && (
             <button
               type="button"
-              aria-label="Reset drill stats"
-              title="Reset drill stats"
+              aria-label={t.resetStatsAria}
+              title={t.resetStatsAria}
               onClick={() => setStats(resetDrillStats())}
               className="rounded-lg p-1.5 text-stone-400 hover:bg-black/35 hover:text-white cursor-pointer"
             >
@@ -251,21 +267,21 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                 <div>
                   <div className="flex flex-wrap items-center gap-2">
                     <span className="rounded-md bg-black/45 px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider text-amber-300 border border-amber-400/30">
-                      {DRILL_TRACK_INFO[activeDrill.track].shortTitle}
+                      {localizeDrillTrack(activeDrill.track, locale).shortTitle}
                     </span>
                     <span
                       className={`rounded-md border px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
                         DIFFICULTY_BADGES[activeDrill.difficulty]
                       }`}
                     >
-                      {activeDrill.difficulty}
+                      {localizeDifficulty(activeDrill.difficulty, locale)}
                     </span>
                     <span className="rounded-md bg-emerald-950/70 px-2 py-0.5 text-[10px] font-semibold uppercase text-emerald-200/80">
-                      {activeDrill.spot.street}
+                      {localizeStreet(activeDrill.spot.street, locale)}
                     </span>
                   </div>
                   <h2 className="mt-2 text-lg font-bold text-white">
-                    {activeDrill.title}
+                    {locDrill.title}
                   </h2>
                 </div>
 
@@ -277,7 +293,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
               </div>
 
               <p className="text-sm leading-relaxed text-emerald-50/90">
-                {activeDrill.prompt}
+                {locDrill.prompt}
               </p>
 
               {/* Mini-Table Visual State */}
@@ -285,27 +301,29 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                 {/* Villain Box */}
                 <div className="flex flex-col gap-1">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200/60">
-                    Villain ({activeDrill.spot.villainPosition ?? 'BB'}) ·{' '}
-                    {activeDrill.spot.villainArchetype ?? 'GTO-Balanced'}
+                    {t.villainHeader(
+                      activeDrill.spot.villainPosition ?? 'BB',
+                      localizeArchetype(activeDrill.spot.villainArchetype ?? 'GTO-Balanced', locale)
+                    )}
                   </span>
                   <div className="rounded-lg border border-amber-400/30 bg-amber-500/15 px-2.5 py-1.5 text-xs font-semibold text-amber-200">
-                    {activeDrill.villainActionSummary}
+                    {locDrill.villainActionSummary}
                   </div>
                   <span className="font-mono-num text-[11px] text-emerald-200/65">
-                    Eff. Stack: {activeDrill.spot.villainStack.toFixed(1)} BB
+                    {t.effStack(activeDrill.spot.villainStack.toFixed(1))}
                   </span>
                 </div>
 
                 {/* Center Pot & Board */}
                 <div className="flex flex-col items-center gap-2">
                   <div className="flex items-center gap-2 rounded-full border border-amber-400/35 bg-black/55 px-3 py-1 text-xs">
-                    <span className="text-amber-200/75">Pot</span>
+                    <span className="text-amber-200/75">{t.pot}</span>
                     <span className="font-mono-num font-bold text-amber-300">
                       {activeDrill.spot.pot.toFixed(1)} BB
                     </span>
                     <span className="text-emerald-200/40">·</span>
                     <span className="font-mono-num text-emerald-200/80">
-                      SPR {activeDrill.evaluation.spr.toFixed(1)}
+                      {t.sprLabel(activeDrill.evaluation.spr.toFixed(1))}
                     </span>
                   </div>
                   <div className="flex items-center gap-1.5">
@@ -329,7 +347,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                 {/* Hero Box */}
                 <div className="flex flex-col items-start sm:items-end gap-1.5">
                   <span className="text-[10px] font-bold uppercase tracking-wider text-emerald-200/60">
-                    Hero ({activeDrill.spot.heroPosition}) · Stack{' '}
+                    {t.heroHeader(activeDrill.spot.heroPosition)} · {t.stackLabel}{' '}
                     <span className="font-mono-num text-emerald-200">
                       {activeDrill.spot.heroStack.toFixed(1)} BB
                     </span>
@@ -358,12 +376,14 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                 <div className="flex flex-wrap items-center justify-between gap-x-2 gap-y-1 text-xs font-semibold text-emerald-200/80">
                   <span className="flex items-center gap-1.5">
                     <Target className="h-3.5 w-3.5 text-amber-400" />
-                    Select your optimal play:
+                    {t.selectPlay}
                   </span>
                   {activeDrill.spot.toCall > 0 && (
                     <span className="font-mono-num text-[11px] text-amber-300">
-                      Facing {activeDrill.spot.toCall.toFixed(1)} BB (Pot Odds{' '}
-                      {frozenEval.potOddsPct.toFixed(1)}%)
+                      {t.facingBet(
+                        activeDrill.spot.toCall.toFixed(1),
+                        frozenEval.potOddsPct.toFixed(1)
+                      )}
                     </span>
                   )}
                 </div>
@@ -389,7 +409,9 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                             : 'border-emerald-300/25 bg-[#082219]/90 text-stone-100 hover:border-amber-400/65 hover:bg-[#0e3225]'
                         }`}
                       >
-                        <span className="text-xs sm:text-sm font-bold">{opt.label}</span>
+                        <span className="text-xs sm:text-sm font-bold">
+                          {localizeActionLabel(opt.label, locale)}
+                        </span>
                         {answerResult && (
                           <span className="font-mono-num mt-0.5 text-[11px] font-semibold">
                             EV: {opt.evBB >= 0 ? '+' : ''}
@@ -420,14 +442,16 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                       <div>
                         <div className="text-sm font-bold text-white">
                           {answerResult.gradeRes.grade === 'S'
-                            ? 'Optimal EV Line!'
+                            ? t.optimalLine
                             : answerResult.gradeRes.grade === 'A'
-                            ? 'Strong Play — Minimal EV Leak'
-                            : `Suboptimal — Best was ${frozenEval.bestAction.label}`}
+                            ? t.strongPlay
+                            : t.suboptimalBestWas(
+                                localizeActionLabel(frozenEval.bestAction.label, locale)
+                              )}
                         </div>
                         <div className="font-mono-num text-xs text-emerald-200/75">
-                          Your EV: {answerResult.gradeRes.chosenEVBB >= 0 ? '+' : ''}
-                          {answerResult.gradeRes.chosenEVBB.toFixed(2)} BB · EV Loss:{' '}
+                          {t.yourEv}: {answerResult.gradeRes.chosenEVBB >= 0 ? '+' : ''}
+                          {answerResult.gradeRes.chosenEVBB.toFixed(2)} BB · {t.evLoss}:{' '}
                           <span className="text-rose-300">
                             -{answerResult.gradeRes.evLossBB.toFixed(2)} BB
                           </span>
@@ -441,7 +465,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                       onClick={handleNextDrill}
                       className="inline-flex min-h-[42px] items-center gap-1.5 rounded-xl bg-gradient-to-r from-amber-500 to-amber-400 px-4 py-2 text-xs font-bold text-stone-950 shadow-md hover:brightness-105 cursor-pointer"
                     >
-                      Next Spot
+                      {t.nextSpot}
                       <ArrowRight className="h-3.5 w-3.5" />
                     </button>
                   </div>
@@ -449,8 +473,8 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
                   <div className="flex items-start gap-2 rounded-xl bg-emerald-950/60 p-3 text-xs leading-relaxed text-emerald-100/90 border border-emerald-400/20">
                     <Lightbulb className="h-4 w-4 text-amber-400 shrink-0 mt-0.5" />
                     <div>
-                      <span className="font-bold text-amber-300">Key Takeaway: </span>
-                      {activeDrill.keyTakeaway}
+                      <span className="font-bold text-amber-300">{t.keyTakeaway}</span>
+                      {locDrill.keyTakeaway}
                     </div>
                   </div>
                 </div>
@@ -464,7 +488,7 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
           {answerResult ? (
             <CoachPanel
               evaluation={panelEval}
-              title="Drill EV Breakdown"
+              title={t.breakdownTitle}
               chosenOptionId={answerResult.option.id}
               gradeBadge={{
                 grade: answerResult.gradeRes.grade,
@@ -483,26 +507,26 @@ export const DrillsView: React.FC<DrillsViewProps> = ({ fourColorDeck }) => {
               <div className="mx-auto flex h-12 w-12 items-center justify-center rounded-2xl border border-amber-400/35 bg-amber-500/15 text-amber-300">
                 <Target className="h-6 w-6" />
               </div>
-              <h3 className="text-sm font-bold text-white">Coach Analysis Locked</h3>
+              <h3 className="text-sm font-bold text-white">{t.lockedTitle}</h3>
               <p className="text-xs leading-relaxed text-emerald-100/65">
-                Pick an action on the table first. The EV Coach will immediately grade your line
-                (S–D), compute exact BB EV loss, and reveal equity, pot odds, fold equity, and
-                blocker rationale.
+                {t.lockedDesc}
               </p>
 
               {/* Track Progress Mini-Bars */}
               <div className="mt-2 space-y-2 border-t border-emerald-200/10 pt-3 text-left">
                 <div className="text-[10px] font-bold uppercase tracking-wider text-emerald-200/55">
-                  Your Drill Accuracy by Track
+                  {t.accuracyByTrack}
                 </div>
-                {ALL_TRACKS.map((t) => {
-                  const att = stats.trackAttempts[t];
-                  const cor = stats.trackCorrect[t];
+                {ALL_TRACKS.map((tr) => {
+                  const att = stats.trackAttempts[tr];
+                  const cor = stats.trackCorrect[tr];
                   const pct = att > 0 ? Math.round((cor / att) * 100) : 0;
                   return (
-                    <div key={t} className="space-y-1">
+                    <div key={tr} className="space-y-1">
                       <div className="flex justify-between text-[11px]">
-                        <span className="text-stone-300">{DRILL_TRACK_INFO[t].shortTitle}</span>
+                        <span className="text-stone-300">
+                          {localizeDrillTrack(tr, locale).shortTitle}
+                        </span>
                         <span className="font-mono-num text-emerald-300">
                           {att > 0 ? `${pct}% (${cor}/${att})` : '—'}
                         </span>

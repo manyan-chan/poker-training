@@ -1,7 +1,8 @@
 {
-  "name": "Hold'em Edge — NLHE AI Strategy Trainer",
-  "short_name": "Hold'em Edge",
-  "description": "100% client-side No-Limit Texas Hold'em AI Strategy Trainer with solver-approximated CFR-WASM, drills, hand replay, and equity sandbox.",
+  "name": "德撲優勢 Hold'em Edge — 無限注德州撲克 AI 策略訓練器",
+  "short_name": "德撲優勢",
+  "description": "100% 瀏覽器本機運算的無限注德州撲克 AI 策略訓練器，內建求解器近似 CFR-WASM、戰術訓練、牌譜覆盤與勝率沙盒。",
+  "lang": "zh-Hant",
   "start_url": "./",
   "scope": "./",
   "display": "standalone",
